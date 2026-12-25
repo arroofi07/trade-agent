@@ -33,20 +33,16 @@ func NewAIService(cfg *config.Config) *AIService {
 	svc := &AIService{}
 
 	if cfg.AIModel == "gpt" {
-		// GPT sebagai primary, Claude sebagai fallback
+		// GPT is the only provider when selected.
 		svc.primaryName = "gpt"
 		if cfg.OpenAIKey != "" {
 			svc.primary = NewGPTService(cfg)
-			log.Println("🤖 AI Primary: GPT-4o")
+			log.Printf("🤖 AI Primary: GPT (%s)", cfg.OpenAIModel)
 		} else {
 			log.Println("⚠️  GPT dipilih sebagai primary tapi OPENAI_API_KEY kosong")
 		}
-		if cfg.ClaudeKey != "" {
-			svc.fallback = NewClaudeService(cfg)
-			log.Println("🔄 AI Fallback: Claude (claude-sonnet-4-6)")
-		}
 	} else {
-		// Claude sebagai primary (default), GPT sebagai fallback
+		// Claude is used only when explicitly selected.
 		svc.primaryName = "claude"
 		if cfg.ClaudeKey != "" {
 			svc.primary = NewClaudeService(cfg)
@@ -56,7 +52,7 @@ func NewAIService(cfg *config.Config) *AIService {
 		}
 		if cfg.OpenAIKey != "" {
 			svc.fallback = NewGPTService(cfg)
-			log.Println("🔄 AI Fallback: GPT-4o")
+			log.Printf("🔄 AI Fallback: GPT (%s)", cfg.OpenAIModel)
 		}
 	}
 

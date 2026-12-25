@@ -17,7 +17,7 @@ type Config struct {
 	ClaudeKey             string // ANTHROPIC_API_KEY
 	ClaudeModel           string // CLAUDE_MODEL (opsional, default claude-sonnet-4-6)
 	ClaudeBaseURL         string // ANTHROPIC_BASE_URL (opsional, untuk proxy)
-	AIModel               string // AI_MODEL: "claude" | "gpt", default "claude"
+	AIModel               string // AI_MODEL: "claude" | "gpt", default "gpt"
 	DatabaseURL           string
 	Database              DatabaseSettings
 }
@@ -32,12 +32,12 @@ func Load() *Config {
 		AnalysisV3Enabled:     getEnv("ANALYSIS_V3_ENABLED", "false") == "true",
 		Port:                  getEnv("PORT", "3000"),
 		OpenAIKey:             getEnv("OPENAI_API_KEY", ""),
-		OpenAIModel:           getEnv("OPENAI_MODEL", "gpt-4o"),
+		OpenAIModel:           getEnv("OPENAI_MODEL", "gpt-6-luna"),
 		OpenAIReasoningEffort: getEnv("OPENAI_REASONING_EFFORT", "low"),
 		ClaudeKey:             getEnv("ANTHROPIC_API_KEY", ""),
 		ClaudeModel:           getEnv("CLAUDE_MODEL", ""),
 		ClaudeBaseURL:         getEnv("ANTHROPIC_BASE_URL", ""),
-		AIModel:               getEnv("AI_MODEL", "claude"),
+		AIModel:               getEnv("AI_MODEL", "gpt"),
 		DatabaseURL:           getEnv("DATABASE_URL", ""),
 	}
 

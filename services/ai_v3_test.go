@@ -1,6 +1,7 @@
 package services
 
 import (
+	"api-trade/config"
 	"api-trade/services/analysisv3"
 	"context"
 	"errors"
@@ -52,6 +53,18 @@ func TestV3ValidatorFallback(t *testing.T) {
 	v := &V3Validator{attemptTimeout: time.Second, providers: []v3Provider{{name: "one", call: func(context.Context, string) (string, error) { return "", errors.New("fixture") }}, {name: "two", call: func(context.Context, string) (string, error) { return "", errors.New("fixture") }}}}
 	if got := v.Validate(context.Background(), &analysisv3.Analysis{}); got.Status != "ai_unavailable" {
 		t.Fatal(got)
+	}
+}
+
+func TestV3ValidatorGPTModeDoesNotConfigureClaude(t *testing.T) {
+	v := NewV3Validator(&config.Config{
+		AIModel:     "gpt",
+		OpenAIKey:   "openai-key",
+		OpenAIModel: "gpt-test",
+		ClaudeKey:   "anthropic-key",
+	})
+	if len(v.providers) != 1 || v.providers[0].name != "gpt-test" {
+		t.Fatalf("GPT mode should configure only GPT, got providers: %+v", v.providers)
 	}
 }
 

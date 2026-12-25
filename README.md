@@ -87,13 +87,8 @@ PORT=3000
 # Database (wajib)
 DATABASE_URL=postgres://USER:PASSWORD@HOST:PORT/DBNAME?sslmode=require
 
-# AI (pilih model utama)
-AI_MODEL=claude
-ANTHROPIC_API_KEY=your_anthropic_key
-# Opsional: override model Claude (contoh: haiku)
-# CLAUDE_MODEL=claude-3-5-haiku-latest
-# Opsional: kalau pakai proxy Anthropic-compatible (mis. Keproxy)
-# ANTHROPIC_BASE_URL=https://your-keproxy-endpoint/v1
+# AI (GPT saja)
+AI_MODEL=gpt
 OPENAI_API_KEY=your_openai_key
 OPENAI_MODEL=gpt-4o
 
@@ -105,11 +100,8 @@ INDODAX_HTTP_TIMEOUT_SEC=45
 Catatan penting:
 
 - `DATABASE_URL` wajib terisi, jika tidak aplikasi akan stop saat boot.
-- Jika `AI_MODEL=claude`, maka idealnya `ANTHROPIC_API_KEY` tersedia.
-- Jika ingin ganti varian Claude (mis. Haiku), isi `CLAUDE_MODEL` sesuai nama model yang didukung provider/proxy.
-- Jika pakai proxy Claude (contoh Keproxy), set `ANTHROPIC_BASE_URL` ke endpoint kompatibel Anthropic (`/v1`).
-- Jika `AI_MODEL=gpt`, maka idealnya `OPENAI_API_KEY` tersedia.
-- Saat primary AI gagal, service akan mencoba fallback provider jika key fallback tersedia.
+- `AI_MODEL=gpt` menjadikan GPT provider tunggal; Claude tidak akan dipanggil, termasuk saat permintaan GPT gagal.
+- `OPENAI_API_KEY` wajib tersedia agar fitur analisis GPT berfungsi.
 
 ## Cara Menjalankan
 

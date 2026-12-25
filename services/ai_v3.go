@@ -48,7 +48,7 @@ func NewV3Validator(cfg *config.Config) *V3Validator {
 			return extractAssistantText(r.Choices[0].Message), nil
 		}}
 	}
-	if cfg.ClaudeKey != "" {
+	if cfg.ClaudeKey != "" && cfg.AIModel != "gpt" {
 		s := NewClaudeService(cfg)
 		claude = &v3Provider{name: s.model, call: func(ctx context.Context, payload string) (string, error) {
 			r, err := s.client.Messages.New(ctx, anthropic.MessageNewParams{Model: anthropic.Model(s.model), MaxTokens: 600, System: []anthropic.TextBlockParam{{Text: validatorV3Prompt}}, Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(payload))}})
