@@ -13,11 +13,11 @@ import (
 	openai "github.com/sashabaranov/go-openai"
 )
 
-// isGPT5FamilyModel mengikuti validasi github.com/sashabaranov/go-openai untuk model
-// berawalan "gpt-5": wajib MaxCompletionTokens (bukan MaxTokens) dan temperature hanya 0 atau 1.
-func isGPT5FamilyModel(model string) bool {
+// usesMaxCompletionTokens identifies newer GPT models that require
+// max_completion_tokens instead of max_tokens.
+func usesMaxCompletionTokens(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(m, "gpt-5")
+	return strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6")
 }
 
 // normalizeOpenAIReasoningEffort memetakan env ke nilai yang diterima API GPT-5.x.
@@ -30,7 +30,7 @@ func normalizeOpenAIReasoningEffort(s string) string {
 	}
 }
 
-// openAIChatRequest membangun ChatCompletionRequest yang kompatibel dengan model (GPT-5 vs lainnya).
+// openAIChatRequest builds a ChatCompletionRequest compatible with the selected model family.
 func openAIChatRequest(
 	model string,
 	messages []openai.ChatCompletionMessage,
@@ -43,7 +43,7 @@ func openAIChatRequest(
 		Messages:       messages,
 		ResponseFormat: responseFormat,
 	}
-	if isGPT5FamilyModel(model) {
+	if usesMaxCompletionTokens(model) {
 		req.MaxCompletionTokens = maxOut
 		// Validator reasoning: temperature hanya boleh 0 atau 1 (bukan 0.1).
 		req.Temperature = 0
@@ -55,11 +55,11 @@ func openAIChatRequest(
 	return req
 }
 
-// gptMaxOutputTokens memberi headroom untuk model GPT-5. Token "reasoning" ikut memakai
+// gptMaxOutputTokens memberi headroom untuk model GPT baru. Token "reasoning" ikut memakai
 // max_completion_tokens — jika terlalu kecil, content JSON bisa kosong atau terpotong (EOF parse).
 func gptMaxOutputTokens(model string, defaultMax int, reasoningEffort string) int {
 	n := defaultMax
-	if !isGPT5FamilyModel(model) {
+	if !usesMaxCompletionTokens(model) {
 		return n
 	}
 	eff := normalizeOpenAIReasoningEffort(reasoningEffort)

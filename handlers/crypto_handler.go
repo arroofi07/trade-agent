@@ -394,7 +394,7 @@ func (h *CryptoHandler) AnalyzeV2(c fiber.Ctx) error {
 	// Selesaikan funding rate fetch dan simpan ke indicators
 	indicators.FundingRate = <-frCh
 
-	// 7. AI validation (Claude primary, GPT fallback)
+	// 7. AI validation using the configured provider
 	aiResult, err := h.ai.Analyze(symbol, timeframe, price, change, volume, indicators, patterns, quantScore, mtf.DailyBias)
 	if err != nil {
 		// AI tidak tersedia: gunakan quant signal sebagai fallback
