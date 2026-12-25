@@ -13,18 +13,82 @@ import (
 	openai "github.com/sashabaranov/go-openai"
 )
 
+// isGPT5FamilyModel mengikuti validasi github.com/sashabaranov/go-openai untuk model
+// berawalan "gpt-5": wajib MaxCompletionTokens (bukan MaxTokens) dan temperature hanya 0 atau 1.
+func isGPT5FamilyModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(m, "gpt-5")
+}
+
+// normalizeOpenAIReasoningEffort memetakan env ke nilai yang diterima API GPT-5.x.
+func normalizeOpenAIReasoningEffort(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "minimal", "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return "low"
+	}
+}
+
+// openAIChatRequest membangun ChatCompletionRequest yang kompatibel dengan model (GPT-5 vs lainnya).
+func openAIChatRequest(
+	model string,
+	messages []openai.ChatCompletionMessage,
+	responseFormat *openai.ChatCompletionResponseFormat,
+	maxOut int,
+	reasoningEffort string,
+) openai.ChatCompletionRequest {
+	req := openai.ChatCompletionRequest{
+		Model:          model,
+		Messages:       messages,
+		ResponseFormat: responseFormat,
+	}
+	if isGPT5FamilyModel(model) {
+		req.MaxCompletionTokens = maxOut
+		// Validator reasoning: temperature hanya boleh 0 atau 1 (bukan 0.1).
+		req.Temperature = 0
+		req.ReasoningEffort = normalizeOpenAIReasoningEffort(reasoningEffort)
+	} else {
+		req.MaxTokens = maxOut
+		req.Temperature = 0.1
+	}
+	return req
+}
+
+// gptMaxOutputTokens memberi headroom untuk model GPT-5. Token "reasoning" ikut memakai
+// max_completion_tokens — jika terlalu kecil, content JSON bisa kosong atau terpotong (EOF parse).
+func gptMaxOutputTokens(model string, defaultMax int, reasoningEffort string) int {
+	n := defaultMax
+	if !isGPT5FamilyModel(model) {
+		return n
+	}
+	eff := normalizeOpenAIReasoningEffort(reasoningEffort)
+	if n < 4096 {
+		n = 4096
+	}
+	switch eff {
+	case "medium", "high":
+		if n < 8192 {
+			n = 8192
+		}
+	}
+	return n
+}
+
 // GPTService menangani komunikasi dengan OpenAI GPT
 type GPTService struct {
-	client *openai.Client
-	model  string
+	client          *openai.Client
+	model           string
+	reasoningEffort string
 }
 
 // NewGPTService membuat instance baru GPTService
 func NewGPTService(cfg *config.Config) *GPTService {
 	client := openai.NewClient(cfg.OpenAIKey)
 	return &GPTService{
-		client: client,
-		model:  cfg.OpenAIModel,
+		client:          client,
+		model:           cfg.OpenAIModel,
+		reasoningEffort: normalizeOpenAIReasoningEffort(cfg.OpenAIReasoningEffort),
 	}
 }
 
@@ -50,6 +114,7 @@ ATURAN ANALISIS FUTURES:
 - Gunakan MACD untuk konfirmasi pembalikan arah atau kelanjutan trend.
 - Gunakan area Bollinger Bands (Upper/Lower/Middle) sebagai acuan dinamis untuk titik Resistance dan Support terdekat.
 - Jika data saling bertentangan (misal trend naik tapi RSI overbought parah), berikan sinyal WAIT.
+- Confidence: skala 0-100; hindari >80 kecuali alignment trend+momentum+momentum kuat; zona 45-55 = tidak yakin → pertimbangkan WAIT.
 
 ATURAN MANAJEMEN RISIKO (WAJIB DIIKUTI):
 - Entry: Tentukan harga entry terbaik (bisa saat ini atau tunggu koreksi/pullback ke area support/resistance terdekat).
@@ -74,19 +139,16 @@ Balas HANYA dengan JSON valid tanpa ada kata lain. Formulanya adalah:
   "tp2": <take profit 2>,
   "tp3": <take profit 3>,
   "leverage": <leverage rekomendasi, angka bulat>,
-  "risk_reward": <rasio risk reward rata-rata, contoh: 2.5>
+  "risk_reward": <satu angka desimal risk:reward rata-rata, wajib angka bukan teks, contoh: 2.5>
 }`
 
 	userPrompt := marketContext
 
 	resp, err := s.client.CreateChatCompletion(
 		context.Background(),
-		openai.ChatCompletionRequest{
-			Model: s.model,
-			ResponseFormat: &openai.ChatCompletionResponseFormat{
-				Type: openai.ChatCompletionResponseFormatTypeJSONObject,
-			},
-			Messages: []openai.ChatCompletionMessage{
+		openAIChatRequest(
+			s.model,
+			[]openai.ChatCompletionMessage{
 				{
 					Role:    openai.ChatMessageRoleSystem,
 					Content: systemPrompt,
@@ -96,9 +158,12 @@ Balas HANYA dengan JSON valid tanpa ada kata lain. Formulanya adalah:
 					Content: userPrompt,
 				},
 			},
-			MaxTokens:   500,
-			Temperature: 0.1, // Temperatur yang sangat rendah untuk analitik objektif dan konsisten
-		},
+			&openai.ChatCompletionResponseFormat{
+				Type: openai.ChatCompletionResponseFormatTypeJSONObject,
+			},
+			gptMaxOutputTokens(s.model, 500, s.reasoningEffort),
+			s.reasoningEffort,
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("OpenAI API error: %w", err)
@@ -108,7 +173,11 @@ Balas HANYA dengan JSON valid tanpa ada kata lain. Formulanya adalah:
 		return nil, fmt.Errorf("GPT tidak memberikan response")
 	}
 
-	rawContent := resp.Choices[0].Message.Content
+	ch := resp.Choices[0]
+	rawContent := extractAssistantText(ch.Message)
+	if strings.TrimSpace(rawContent) == "" {
+		return nil, fmt.Errorf("GPT mengembalikan body kosong (finish_reason=%s, refusal=%q)", ch.FinishReason, ch.Message.Refusal)
+	}
 
 	// Strip markdown code block jika GPT membungkus dengan ```json ... ```
 	cleaned := stripMarkdownJSON(rawContent)
@@ -116,7 +185,7 @@ Balas HANYA dengan JSON valid tanpa ada kata lain. Formulanya adalah:
 	// Parse JSON response dari GPT
 	var result models.GPTAnalysisResult
 	if err := json.Unmarshal([]byte(cleaned), &result); err != nil {
-		return nil, fmt.Errorf("gagal parse response GPT: %s | error: %w", rawContent, err)
+		return nil, fmt.Errorf("gagal parse response GPT: %s | finish_reason=%s | error: %w", truncateGPTOut(rawContent), ch.FinishReason, err)
 	}
 
 	// Validasi signal futures
@@ -164,52 +233,74 @@ func (s *GPTService) AnalyzeV2(
 	indicators *models.IndicatorResult,
 	patterns *models.PatternResult,
 	quant *models.QuantScore,
+	dailyBias string,
 ) (*models.AIAnalysisResult, error) {
 
-	systemPrompt := fmt.Sprintf(`Kamu adalah trader crypto profesional yang bertugas MEMVALIDASI sinyal kuantitatif.
+	regimeNote := ""
+	switch quant.MarketRegime {
+	case "TRENDING":
+		regimeNote = " (ADX>25: prioritaskan EMA trend)"
+	case "RANGING":
+		regimeNote = " (ADX<20: prioritaskan RSI oscillator)"
+	}
 
-SISTEM KUANTITATIF TELAH MENGHITUNG:
-- Total Score: %d/100, Signal: %s, Grade: %s
+	systemPrompt := fmt.Sprintf(`Kamu adalah trader crypto profesional yang MEMVALIDASI sinyal kuantitatif (hanya menolak atau menurunkan confidence jika ada alasan teknikal jelas).
 
-PERAN KAMU: Validasi sinyal di atas, confidence harus mendekati %d kecuali ada kontradiksi jelas.
-JANGAN ubah signal LONG→SHORT atau SHORT→LONG tanpa alasan teknikal sangat kuat.
+INPUT KUANTITATIF: Score %d/100, Signal: %s, Grade: %s, Regime: %s%s
 
-Aturan manajemen risiko: SL maks 1.5-3%% dari entry. TP1 RR 1:1.5, TP2 RR 1:2.5, TP3 RR 1:4.0.
-Leverage: >80%% confidence=10-20x, 65-80%%=5-10x, <65%%=maks 5x.
+CHECKLIST WAJIB — jawab implisit lewat reasoning (ringkas):
+1) EMA9/21 & SMA20/50 vs arah sinyal quant; 2) MACD histogram mendukung/menentang;
+3) RSI + StochRSI: zona & momentum; sebut divergence jika tercantum di data;
+4) Daily bias vs arah sinyal; 5) Regime: TRENDING → utamakan trend; RANGING → oscillator & BB/pivot lebih penting.
 
-Balas HANYA dengan JSON valid:
-{"signal":"LONG"|"SHORT"|"WAIT","confidence":<0-100>,"reasoning":"<2-3 kalimat>","entry":<harga>,"stop_loss":<harga>,"tp1":<harga>,"tp2":<harga>,"tp3":<harga>,"leverage":<angka>,"risk_reward":<rasio>}`,
-		quant.Total, quant.Signal, quant.Grade, quant.Total)
+RUBRIK CONFIDENCE (0-100, anchor kuantitatif %d):
+- Tanpa kontradiksi kuat: pakai anchor %d ± 10 (clamp 0-100).
+- Kontradiksi sedang (satu pilar utama lawan): turunkan 12-18 poin dari anchor.
+- Kontradiksi kuat (divergence lawan sinyal quant, atau daily bias lawan yang kuat): confidence ≤53 ATAU signal WAIT.
+- Jika dua skenario sama masuk akal: confidence 45-55 atau WAIT.
+
+ATURAN SINYAL: Jangan membalik LONG↔SHORT kecuali checklist menunjukkan kontradiksi kuat. SL masuk akal vs ATR; TP1/TP2/TP3 risiko:reward kira-kira 1:1.5 / 1:2.5 / 1:4 dari jarak entry-SL. Leverage: setup bersih & confidence tinggi → 10-20x; sedang → 5-10x; ragu → WAIT atau ≤5x.
+
+SATU OBJEK JSON (tanpa teks lain). risk_reward WAJIB satu angka desimal (contoh 2.5), bukan teks bebas:
+{"signal":"LONG"|"SHORT"|"WAIT","confidence":<0-100>,"reasoning":"<2-4 kalimat Bahasa Indonesia>","entry":<float>,"stop_loss":<float>,"tp1":<float>,"tp2":<float>,"tp3":<float>,"leverage":<int>,"risk_reward":<float>}`,
+		quant.Total, quant.Signal, quant.Grade, quant.MarketRegime, regimeNote, quant.Total, quant.Total)
 
 	// Build context dengan data enhanced
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Analisis %s (%s) | Harga: $%.8f | 24h: %.2f%%\n", symbol, timeframe, price, change24h)
 	fmt.Fprintf(&sb, "EMA9: %.8f, EMA21: %.8f, SMA20: %.8f, SMA50: %.8f\n", indicators.EMA9, indicators.EMA21, indicators.SMA20, indicators.SMA50)
-	fmt.Fprintf(&sb, "RSI: %.2f, StochRSI K/D: %.2f/%.2f, Williams%%R: %.2f\n", indicators.RSI14, indicators.StochRSIK, indicators.StochRSID, indicators.WilliamsR)
+	fmt.Fprintf(&sb, "ADX: %.2f | RSI: %.2f, StochRSI K/D: %.2f/%.2f, Williams%%R: %.2f\n", indicators.ADX, indicators.RSI14, indicators.StochRSIK, indicators.StochRSID, indicators.WilliamsR)
 	fmt.Fprintf(&sb, "MACD: %.8f, Signal: %.8f, Hist: %.8f\n", indicators.MACD, indicators.MACDSignal, indicators.MACDHist)
 	fmt.Fprintf(&sb, "ATR: %.8f, BB: %.8f/%.8f/%.8f\n", indicators.ATR, indicators.BBUpper, indicators.BBMiddle, indicators.BBLower)
 	if patterns != nil {
 		if len(patterns.CandlePatterns) > 0 {
 			fmt.Fprintf(&sb, "Patterns: %s (Bias: %s)\n", strings.Join(patterns.CandlePatterns, ","), patterns.PatternBias)
 		}
+		if patterns.RSIDivergence != "NONE" {
+			fmt.Fprintf(&sb, "⚠️ RSI DIVERGENCE: %s | MACD DIVERGENCE: %s\n", patterns.RSIDivergence, patterns.MACDDivergence)
+		}
 		fmt.Fprintf(&sb, "Pivot: %.8f, S1: %.8f, R1: %.8f\n", patterns.PivotPoint, patterns.S1, patterns.R1)
 	}
-	fmt.Fprintf(&sb, "Quant Score: %d/100 (%s) - Signal: %s\nValidasi sinyal ini:", quant.Total, quant.Grade, quant.Signal)
+	fmt.Fprintf(&sb, "Daily Bias: %s", dailyBias)
+	if indicators.FundingRate != 0 {
+		fmt.Fprintf(&sb, " | Funding Rate: %.4f%%", indicators.FundingRate*100)
+	}
+	fmt.Fprintf(&sb, "\nQuant Score: %d/100 (%s) - Signal: %s\nValidasi sinyal ini:", quant.Total, quant.Grade, quant.Signal)
 
 	resp, err := s.client.CreateChatCompletion(
 		context.Background(),
-		openai.ChatCompletionRequest{
-			Model: s.model,
-			ResponseFormat: &openai.ChatCompletionResponseFormat{
-				Type: openai.ChatCompletionResponseFormatTypeJSONObject,
-			},
-			Messages: []openai.ChatCompletionMessage{
+		openAIChatRequest(
+			s.model,
+			[]openai.ChatCompletionMessage{
 				{Role: openai.ChatMessageRoleSystem, Content: systemPrompt},
 				{Role: openai.ChatMessageRoleUser, Content: sb.String()},
 			},
-			MaxTokens:   500,
-			Temperature: 0.1,
-		},
+			&openai.ChatCompletionResponseFormat{
+				Type: openai.ChatCompletionResponseFormatTypeJSONObject,
+			},
+			gptMaxOutputTokens(s.model, 500, s.reasoningEffort),
+			s.reasoningEffort,
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("OpenAI API error: %w", err)
@@ -218,12 +309,16 @@ Balas HANYA dengan JSON valid:
 		return nil, fmt.Errorf("GPT tidak memberikan response")
 	}
 
-	rawContent := resp.Choices[0].Message.Content
+	ch := resp.Choices[0]
+	rawContent := extractAssistantText(ch.Message)
+	if strings.TrimSpace(rawContent) == "" {
+		return nil, fmt.Errorf("GPT mengembalikan body kosong (finish_reason=%s, refusal=%q)", ch.FinishReason, ch.Message.Refusal)
+	}
 	cleaned := stripMarkdownJSON(rawContent)
 
 	var result models.AIAnalysisResult
 	if err := json.Unmarshal([]byte(cleaned), &result); err != nil {
-		return nil, fmt.Errorf("gagal parse response GPT v2: %s | error: %w", rawContent, err)
+		return nil, fmt.Errorf("gagal parse response GPT v2: %s | finish_reason=%s | error: %w", truncateGPTOut(rawContent), ch.FinishReason, err)
 	}
 
 	result.Model = s.model
@@ -317,6 +412,35 @@ func bollingerPosition(price, upper, lower, middle float64) string {
 	}
 }
 
+func truncateGPTOut(s string) string {
+	s = strings.TrimSpace(s)
+	const max = 500
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "...(truncated)"
+}
+
+// extractAssistantText mengambil teks jawaban assistant (content string atau multipart).
+func extractAssistantText(msg openai.ChatCompletionMessage) string {
+	if s := strings.TrimSpace(msg.Content); s != "" {
+		return msg.Content
+	}
+	var b strings.Builder
+	for _, p := range msg.MultiContent {
+		if p.Type == openai.ChatMessagePartTypeText || strings.TrimSpace(p.Text) != "" {
+			b.WriteString(p.Text)
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		return b.String()
+	}
+	if s := strings.TrimSpace(msg.ReasoningContent); s != "" {
+		return msg.ReasoningContent
+	}
+	return ""
+}
+
 // stripMarkdownJSON membersihkan markdown code block dari response GPT.
 // GPT kadang mengembalikan ```json { ... } ``` meskipun diminta plain JSON.
 func stripMarkdownJSON(s string) string {
@@ -332,4 +456,3 @@ func stripMarkdownJSON(s string) string {
 
 	return strings.TrimSpace(s)
 }
-

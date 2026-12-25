@@ -1,0 +1,390 @@
+package analysisv3
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type cachedScan struct {
+	payload []byte
+	until   time.Time
+}
+
+type Service struct {
+	market    Market
+	validator Validator
+	store     Store
+	now       func() time.Time
+	slots     chan struct{}
+	cacheMu   sync.Mutex
+	cache     map[string]cachedScan
+}
+
+func New(market Market, validator Validator, store Store) *Service {
+	return &Service{market: market, validator: validator, store: store, now: time.Now, slots: make(chan struct{}, 4), cache: map[string]cachedScan{}}
+}
+
+func strength(score int) int { return min(100, int(math.Abs(float64(score-50))*2)) }
+func grade(value int) string {
+	switch {
+	case value >= 85:
+		return "A+"
+	case value >= 75:
+		return "A"
+	case value >= 65:
+		return "B+"
+	case value >= 55:
+		return "B"
+	case value >= 40:
+		return "C"
+	default:
+		return "D"
+	}
+}
+
+func (s *Service) Analyze(ctx context.Context, symbol, tf string) (*Analysis, error) {
+	return s.analyzeAt(ctx, symbol, tf, s.now().UTC())
+}
+
+func (s *Service) analyzeAt(parent context.Context, symbol, tf string, asOf time.Time) (*Analysis, error) {
+	if _, ok := Duration(tf); !ok {
+		return nil, failure("INVALID_TIMEFRAME", "supported: 15m, 1h, 4h, 1d", 400)
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	inst, err := s.market.Instrument(ctx, symbol)
+	if err != nil {
+		return nil, err
+	}
+	ticker, err := s.market.Ticker(ctx, inst.Symbol)
+	if err != nil {
+		return nil, err
+	}
+	a := &Analysis{ID: uuid.NewString(), Instrument: inst, Timeframe: tf, AsOf: asOf, StrategyVersion: StrategyVersion, PromptVersion: PromptVersion, CalibrationStatus: "uncalibrated", Ticker: ticker, Frames: map[string]Frame{}, Supporting: []string{}, Opposing: []string{}, Reasons: []string{}, AI: Validation{Status: "not_requested"}, Signal: "WAIT", Persistence: "not_attempted", DailyBias: "NEUTRAL"}
+	if ticker.Symbol != inst.Symbol {
+		return nil, failure("MARKET_PARSE_ERROR", "ticker symbol mismatch", 502)
+	}
+	age := s.now().Sub(ticker.AsOf)
+	if age > 30*time.Second || age < -5*time.Second {
+		a.wait("stale_ticker")
+		return s.complete(ctx, a)
+	}
+	// Ancillary fields may be unavailable; execution reference fields may not.
+	for _, field := range append(append([]string{}, ticker.Missing...), ticker.Invalid...) {
+		if field == "last" || field == "bid" || field == "ask" || field == "volume" {
+			a.wait("invalid_ticker_" + field)
+			return s.complete(ctx, a)
+		}
+	}
+	type computed struct {
+		frame Frame
+		err   error
+	}
+	results := make(chan computed, len(timeframes))
+	for _, frameTF := range timeframes {
+		go func(frameTF string) {
+			frame := Frame{Timeframe: frameTF, Signal: "WAIT", Quality: Quality{Status: "missing", Reasons: []string{}}}
+			rows, fetchErr := s.market.Candles(ctx, inst.Symbol, frameTF, asOf)
+			if fetchErr != nil {
+				frame.Quality.Reasons = append(frame.Quality.Reasons, "candle_source_unavailable")
+				results <- computed{frame, fetchErr}
+				return
+			}
+			closed, quality := ClosedCandles(rows, frameTF, asOf)
+			frame.Quality = quality
+			if quality.Status != "valid" {
+				results <- computed{frame, nil}
+				return
+			}
+			ind, calcErr := NewIndicatorService().Calculate(closed)
+			if calcErr == nil {
+				_, calcErr = json.Marshal(ind) // rejects non-finite results from numeric overflow
+			}
+			if calcErr != nil {
+				frame.Quality.Status = "invalid"
+				frame.Quality.Reasons = append(frame.Quality.Reasons, "indicator_error")
+				results <- computed{frame, nil}
+				return
+			}
+			pat := NewPatternService().Analyze(closed)
+			if _, err := json.Marshal(pat); err != nil {
+				frame.Quality.Status = "invalid"
+				frame.Quality.Reasons = append(frame.Quality.Reasons, "pattern_error")
+				results <- computed{frame, nil}
+				return
+			}
+			quant := NewQuantService().Score(ind, pat, closed[len(closed)-1].Close)
+			frame.Indicators = &IndicatorValues{IndicatorResult: ind, Funding: ticker.Funding}
+			frame.Patterns = pat
+			frame.Signal = quant.Signal
+			frame.DirectionScore = quant.Total
+			frame.Strength = strength(quant.Total)
+			results <- computed{frame, nil}
+		}(frameTF)
+	}
+	var primaryErr error
+	for range timeframes {
+		r := <-results
+		a.Frames[r.frame.Timeframe] = r.frame
+		if r.frame.Timeframe == tf {
+			primaryErr = r.err
+		}
+	}
+	if primaryErr != nil {
+		return nil, primaryErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for _, frameTF := range timeframes {
+		if a.Frames[frameTF].Quality.Status != "valid" {
+			a.wait("invalid_timeframe_data:" + frameTF)
+		}
+	}
+	primary := a.Frames[tf]
+	a.DirectionScore = primary.DirectionScore
+	a.Strength = primary.Strength
+	a.Grade = grade(a.Strength)
+	if len(a.Reasons) > 0 {
+		return s.complete(ctx, a)
+	}
+	s.applyDecision(a)
+	return s.complete(ctx, a)
+}
+
+// applyDecision is deterministic up to the validator boundary.
+func (s *Service) applyDecision(a *Analysis) {
+	a.Supporting = []string{}
+	a.Opposing = []string{}
+	a.DailyBias = "NEUTRAL"
+	primary := a.Frames[a.Timeframe]
+	candidate := primary.Signal
+	daily := a.Frames["1d"].Signal
+	if daily == "LONG" {
+		a.DailyBias = "BULLISH"
+	} else if daily == "SHORT" {
+		a.DailyBias = "BEARISH"
+	}
+	if candidate == "WAIT" {
+		a.wait("quant_neutral")
+		return
+	}
+	for _, tf := range []string{"15m", "1h", "4h"} {
+		sig := a.Frames[tf].Signal
+		if sig == candidate {
+			a.Supporting = append(a.Supporting, tf)
+		} else if sig != "WAIT" {
+			a.Opposing = append(a.Opposing, tf)
+		}
+	}
+	if len(a.Supporting) < 2 {
+		a.wait("insufficient_mtf_support")
+		return
+	}
+	if daily != "WAIT" && daily != candidate {
+		a.wait("daily_conflict")
+		return
+	}
+	plan, err := BuildPlan(candidate, a.Ticker, primary.Indicators.ATR, a.Instrument.TickSize)
+	if err != nil {
+		a.wait("risk_gate:" + err.Error())
+		return
+	}
+	a.Signal = candidate
+	a.Plan = plan
+}
+
+func (s *Service) finish(ctx context.Context, a *Analysis) *Analysis {
+	if a.Signal != "WAIT" {
+		a.AI = Validation{Status: "ai_unavailable"}
+		if s.validator != nil {
+			a.AI = s.validator.Validate(ctx, a)
+		}
+		if a.AI.Status == "validated" {
+			switch a.AI.Verdict {
+			case "approve":
+			case "reject", "insufficient_data":
+				a.wait("ai_" + a.AI.Verdict)
+			default:
+				a.AI = Validation{Status: "ai_unavailable"}
+			}
+		} else {
+			a.AI = Validation{Status: "ai_unavailable"}
+		}
+		if a.AI.Status == "ai_unavailable" {
+			a.Reasons = append(a.Reasons, "ai_unavailable")
+		}
+	}
+	if a.Signal != "WAIT" {
+		if s.now().Sub(a.Ticker.AsOf) > 30*time.Second {
+			a.wait("stale_ticker")
+		} else if !s.now().Before(a.AsOf.Truncate(15 * time.Minute).Add(15 * time.Minute)) {
+			a.wait("snapshot_expired")
+		}
+	}
+	a.AnalyzedAt = s.now().UTC()
+	if s.store == nil {
+		a.Persistence = "disabled"
+		return a
+	}
+	storeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	a.Persistence = "saved"
+	if err := s.store.Save(storeCtx, a); err != nil {
+		a.Persistence = "failed"
+		slog.Error("v3_snapshot_failed", "analysis_id", a.ID, "symbol", a.Instrument.Symbol, "error", err)
+	}
+	return a
+}
+
+func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) {
+	if err := options.Validate(); err != nil {
+		return nil, err
+	}
+	key := options.key()
+	s.cacheMu.Lock()
+	entry, hit := s.cache[key]
+	if hit && s.now().Before(entry.until) {
+		var cached Scan
+		err := json.Unmarshal(entry.payload, &cached)
+		s.cacheMu.Unlock()
+		if err == nil {
+			cached.CacheHit = true
+			return &cached, nil
+		}
+	} else {
+		delete(s.cache, key)
+		s.cacheMu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	symbols, err := s.market.Universe(ctx, options.UniverseLimit)
+	if err != nil {
+		return nil, err
+	}
+	asOf := s.now().UTC()
+	out := &Scan{Options: options, AsOf: asOf, UniverseSize: len(symbols), Candidates: []*Analysis{}, Skipped: []Skipped{}}
+	type result struct {
+		symbol string
+		a      *Analysis
+		err    error
+	}
+	jobs := make(chan string, len(symbols))
+	results := make(chan result, len(symbols))
+	for _, symbol := range symbols {
+		jobs <- symbol
+	}
+	close(jobs)
+	for i := 0; i < min(4, len(symbols)); i++ {
+		go func() {
+			for symbol := range jobs {
+				if ctx.Err() != nil {
+					results <- result{symbol: symbol, err: ctx.Err()}
+					continue
+				}
+				a, e := s.analyzeAt(ctx, symbol, options.Timeframe, asOf)
+				results <- result{symbol, a, e}
+			}
+		}()
+	}
+	for range symbols {
+		r := <-results
+		if r.err != nil {
+			reason := "analysis_error"
+			var typed *Error
+			if errors.As(r.err, &typed) {
+				reason = typed.Code
+			}
+			if errors.Is(r.err, context.DeadlineExceeded) || errors.Is(r.err, context.Canceled) {
+				reason = "deadline_exceeded"
+			}
+			out.Skipped = append(out.Skipped, Skipped{r.symbol, reason})
+			out.Partial = true
+			continue
+		}
+		out.Scanned++
+		if r.a.Signal == "WAIT" || r.a.Strength < options.MinStrength {
+			continue
+		}
+		if options.SignalMode != "all" && strings.ToUpper(options.SignalMode) != r.a.Signal {
+			continue
+		}
+		out.Candidates = append(out.Candidates, r.a)
+	}
+	sort.Slice(out.Candidates, func(i, j int) bool {
+		a, b := out.Candidates[i], out.Candidates[j]
+		if options.SortBy == "volume" && a.Ticker.Volume24h != b.Ticker.Volume24h {
+			return a.Ticker.Volume24h > b.Ticker.Volume24h
+		}
+		if a.Strength != b.Strength {
+			return a.Strength > b.Strength
+		}
+		if a.Ticker.Volume24h != b.Ticker.Volume24h {
+			return a.Ticker.Volume24h > b.Ticker.Volume24h
+		}
+		return a.Instrument.Symbol < b.Instrument.Symbol
+	})
+	sort.Slice(out.Skipped, func(i, j int) bool { return out.Skipped[i].Symbol < out.Skipped[j].Symbol })
+	out.TradableCount = len(out.Candidates)
+	if len(out.Candidates) > options.Top {
+		out.Candidates = out.Candidates[:options.Top]
+	}
+	out.CompletedAt = s.now().UTC()
+	// Never cache partial scans or signals whose analysis candle has expired.
+	expires := out.CompletedAt.Add(20 * time.Second)
+	boundary := asOf.Truncate(15 * time.Minute).Add(15 * time.Minute)
+	if boundary.Before(expires) {
+		expires = boundary
+	}
+	for _, candidate := range out.Candidates {
+		quoteExpiry := candidate.Ticker.AsOf.Add(30 * time.Second)
+		if quoteExpiry.Before(expires) {
+			expires = quoteExpiry
+		}
+	}
+	if !out.Partial && expires.After(out.CompletedAt) {
+		if payload, e := json.Marshal(out); e == nil {
+			s.cacheMu.Lock()
+			for k, v := range s.cache {
+				if !s.now().Before(v.until) {
+					delete(s.cache, k)
+				}
+			}
+			if len(s.cache) >= 128 {
+				for k := range s.cache {
+					delete(s.cache, k)
+					break
+				}
+			}
+			s.cache[key] = cachedScan{payload, expires}
+			s.cacheMu.Unlock()
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) complete(ctx context.Context, a *Analysis) (*Analysis, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result := s.finish(ctx, a)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

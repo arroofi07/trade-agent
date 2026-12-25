@@ -97,6 +97,9 @@ func (s *IndicatorService) Calculate(klines []models.KlineData) (*models.Indicat
 	// OBV (On-Balance Volume)
 	result.OBV = s.OBV(closes, volumes)
 
+	// ADX 14 (Average Directional Index — trend strength)
+	result.ADX = s.ADX(highs, lows, closes, 14)
+
 	return result, nil
 }
 
@@ -511,4 +514,98 @@ func (s *IndicatorService) OBV(closes, volumes []float64) float64 {
 	}
 
 	return roundDecimal(obv)
+}
+
+// =============================================
+// ADX - Average Directional Index (Wilder's)
+// =============================================
+
+// ADX menghitung Average Directional Index (kekuatan trend).
+// > 25 = trending kuat, < 20 = ranging/sideways, 20-25 = transisi.
+func (s *IndicatorService) ADX(highs, lows, closes []float64, period int) float64 {
+	n := len(closes)
+	// butuh setidaknya 2*period+1 data: period untuk seed TR/DM, period untuk seed ADX
+	if n < 2*period+1 {
+		return 0
+	}
+
+	// Hitung True Range, +DM, -DM (panjang n-1)
+	trArr := make([]float64, n-1)
+	dmPlus := make([]float64, n-1)
+	dmMinus := make([]float64, n-1)
+
+	for i := 1; i < n; i++ {
+		idx := i - 1
+		upMove := highs[i] - highs[i-1]
+		downMove := lows[i-1] - lows[i]
+
+		if upMove > downMove && upMove > 0 {
+			dmPlus[idx] = upMove
+		}
+		if downMove > upMove && downMove > 0 {
+			dmMinus[idx] = downMove
+		}
+
+		hl := highs[i] - lows[i]
+		hc := math.Abs(highs[i] - closes[i-1])
+		lc := math.Abs(lows[i] - closes[i-1])
+		tr := hl
+		if hc > tr {
+			tr = hc
+		}
+		if lc > tr {
+			tr = lc
+		}
+		trArr[idx] = tr
+	}
+
+	// Seed Wilder's smoothing dengan SMA period pertama
+	var trSmooth, dpSmooth, dmSmooth float64
+	for i := 0; i < period; i++ {
+		trSmooth += trArr[i]
+		dpSmooth += dmPlus[i]
+		dmSmooth += dmMinus[i]
+	}
+
+	calcDX := func(dp, dm, tr float64) float64 {
+		if tr == 0 {
+			return 0
+		}
+		diPlus := 100 * dp / tr
+		diMinus := 100 * dm / tr
+		sum := diPlus + diMinus
+		if sum == 0 {
+			return 0
+		}
+		return 100 * math.Abs(diPlus-diMinus) / sum
+	}
+
+	// Kumpulkan DX values
+	dxValues := make([]float64, 0, len(trArr)-period+1)
+	dxValues = append(dxValues, calcDX(dpSmooth, dmSmooth, trSmooth))
+
+	for i := period; i < len(trArr); i++ {
+		trSmooth = trSmooth - trSmooth/float64(period) + trArr[i]
+		dpSmooth = dpSmooth - dpSmooth/float64(period) + dmPlus[i]
+		dmSmooth = dmSmooth - dmSmooth/float64(period) + dmMinus[i]
+		dxValues = append(dxValues, calcDX(dpSmooth, dmSmooth, trSmooth))
+	}
+
+	if len(dxValues) < period {
+		return 0
+	}
+
+	// Seed ADX dengan SMA dari period pertama DX values
+	var adx float64
+	for i := 0; i < period; i++ {
+		adx += dxValues[i]
+	}
+	adx /= float64(period)
+
+	// Wilder's smoothing untuk sisa DX values
+	for i := period; i < len(dxValues); i++ {
+		adx = (adx*float64(period-1) + dxValues[i]) / float64(period)
+	}
+
+	return roundDecimal(adx)
 }

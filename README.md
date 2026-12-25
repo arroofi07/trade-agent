@@ -30,7 +30,7 @@ Project ini menggunakan arsitektur layer sederhana dan mudah di-scale:
   - quantitative scoring,
   - AI provider orchestration (Claude primary / GPT fallback atau sebaliknya).
 - `database/` + `models/`  
-  Koneksi Supabase PostgreSQL + schema data history analisis.
+  Koneksi PostgreSQL + schema data history analisis.
 - `migrations/`  
   SQL migrasi pelengkap untuk riwayat analisis.
 
@@ -59,7 +59,7 @@ Pendekatan ini membuat sistem tetap bisa memberi output walau AI provider sedang
 - Endpoint trending market (`trending`)
 - Analisis AI v1 (backward compatible)
 - Analisis AI v2 (quant + pattern + MTF + AI validation)
-- Penyimpanan history analisis ke Supabase PostgreSQL
+- Penyimpanan history analisis ke PostgreSQL
 - Fallback AI provider (Claude <-> GPT)
 
 ## Endpoint Penting
@@ -86,12 +86,14 @@ PORT=3000
 
 # Database (wajib)
 DATABASE_URL=postgres://USER:PASSWORD@HOST:PORT/DBNAME?sslmode=require
-SUPABASE_URL=https://xxxx.supabase.co
-SUPABASE_KEY=your_supabase_key
 
 # AI (pilih model utama)
 AI_MODEL=claude
 ANTHROPIC_API_KEY=your_anthropic_key
+# Opsional: override model Claude (contoh: haiku)
+# CLAUDE_MODEL=claude-3-5-haiku-latest
+# Opsional: kalau pakai proxy Anthropic-compatible (mis. Keproxy)
+# ANTHROPIC_BASE_URL=https://your-keproxy-endpoint/v1
 OPENAI_API_KEY=your_openai_key
 OPENAI_MODEL=gpt-4o
 
@@ -104,6 +106,8 @@ Catatan penting:
 
 - `DATABASE_URL` wajib terisi, jika tidak aplikasi akan stop saat boot.
 - Jika `AI_MODEL=claude`, maka idealnya `ANTHROPIC_API_KEY` tersedia.
+- Jika ingin ganti varian Claude (mis. Haiku), isi `CLAUDE_MODEL` sesuai nama model yang didukung provider/proxy.
+- Jika pakai proxy Claude (contoh Keproxy), set `ANTHROPIC_BASE_URL` ke endpoint kompatibel Anthropic (`/v1`).
 - Jika `AI_MODEL=gpt`, maka idealnya `OPENAI_API_KEY` tersedia.
 - Saat primary AI gagal, service akan mencoba fallback provider jika key fallback tersedia.
 
@@ -148,3 +152,13 @@ Server akan aktif di:
 ---
 
 Jika kamu mau, saya bisa lanjutkan step berikutnya: buatkan `API_REFERENCE.md` khusus dokumentasi request/response JSON per endpoint supaya siap dipakai frontend atau integrasi bot.
+
+## Futures API V3 (opt-in)
+
+Implementasi Bybit USDT perpetual tersedia melalui API v3 yang terpisah dari
+v1/v2. Default `ANALYSIS_V3_ENABLED=false`. Lihat [panduan API v3](API_V3.md)
+untuk migrasi snapshot, aktivasi, kontrak response, aturan analisis, dan pengujian.
+
+## Deployment Dokploy
+
+Lihat [DOKPLOY.md](DOKPLOY.md) untuk memakai PostgreSQL di VPS, konfigurasi Docker, cek koneksi, dan migrasi schema. Template environment tersedia di [.env.example](.env.example).

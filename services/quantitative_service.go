@@ -20,8 +20,43 @@ func (s *QuantService) Score(
 ) *models.QuantScore {
 	result := &models.QuantScore{}
 
-	result.TrendScore = s.scoreTrend(ind, price)
-	result.MomentumScore = s.scoreMomentum(ind)
+	// Deteksi market regime dari ADX
+	regime := "TRANSITION"
+	if ind.ADX > 25 {
+		regime = "TRENDING"
+	} else if ind.ADX > 0 && ind.ADX < 20 {
+		regime = "RANGING"
+	}
+	result.MarketRegime = regime
+
+	// Hitung skor base
+	trendBase := s.scoreTrend(ind, price)
+	momentumBase := s.scoreMomentum(ind)
+
+	// Sesuaikan bobot berdasarkan regime
+	switch regime {
+	case "TRENDING":
+		// Indikator trend lebih reliable: bonus kecil jika trend kuat
+		if trendBase >= 20 {
+			trendBase += 2
+			if trendBase > 30 {
+				trendBase = 30
+			}
+		}
+		// Momentum (RSI) bisa overbought lama di trending market: sedikit dikurangi
+		momentumBase = int(float64(momentumBase) * 0.92)
+	case "RANGING":
+		// Trend indicators sering false signal di sideways: kurangi kontribusinya
+		trendBase = int(float64(trendBase) * 0.75)
+		// Oscillator (RSI, StochRSI) lebih valid di ranging: tambah sedikit
+		momentumBase = int(float64(momentumBase) * 1.15)
+		if momentumBase > 25 {
+			momentumBase = 25
+		}
+	}
+
+	result.TrendScore = trendBase
+	result.MomentumScore = momentumBase
 	result.VolumeScore = s.scoreVolume(ind, price)
 	result.VolatilityScore = s.scoreVolatility(ind)
 	result.PatternScore = s.scorePattern(pat)
@@ -249,42 +284,62 @@ func (s *QuantService) scoreVolatility(ind *models.IndicatorResult) int {
 	return score
 }
 
-// scorePattern menghitung skor pattern (0-10)
+// scorePattern menghitung skor pattern (0-10), termasuk divergence bonus/penalty
 func (s *QuantService) scorePattern(pat *models.PatternResult) int {
-	if pat == nil || len(pat.CandlePatterns) == 0 {
-		return 5 // neutral jika tidak ada pattern
-	}
+	score := 5 // neutral default
 
-	strongBullish := map[string]bool{"BullishEngulfing": true, "MorningStar": true}
-	strongBearish := map[string]bool{"BearishEngulfing": true, "EveningStar": true}
-	weakBullish := map[string]bool{"Hammer": true, "InvertedHammer": true}
-	weakBearish := map[string]bool{"ShootingStar": true}
+	if pat != nil && len(pat.CandlePatterns) > 0 {
+		strongBullish := map[string]bool{"BullishEngulfing": true, "MorningStar": true}
+		strongBearish := map[string]bool{"BearishEngulfing": true, "EveningStar": true}
+		weakBullish := map[string]bool{"Hammer": true, "InvertedHammer": true}
+		weakBearish := map[string]bool{"ShootingStar": true}
 
-	bullPts, bearPts := 0, 0
-	for _, p := range pat.CandlePatterns {
-		if strongBullish[p] {
-			bullPts += 4
-		} else if strongBearish[p] {
-			bearPts += 4
-		} else if weakBullish[p] {
-			bullPts += 2
-		} else if weakBearish[p] {
-			bearPts += 2
+		bullPts, bearPts := 0, 0
+		for _, p := range pat.CandlePatterns {
+			if strongBullish[p] {
+				bullPts += 4
+			} else if strongBearish[p] {
+				bearPts += 4
+			} else if weakBullish[p] {
+				bullPts += 2
+			} else if weakBearish[p] {
+				bearPts += 2
+			}
+			// Doji = neutral
 		}
-		// Doji = neutral, tidak menambah skor
-	}
 
-	if bullPts > bearPts {
-		if bullPts > 10 {
-			bullPts = 10
+		if bullPts > bearPts {
+			score = bullPts
+		} else if bearPts > bullPts {
+			score = 0
 		}
-		return bullPts
-	} else if bearPts > bullPts {
-		return 0 // penalize long bias jika ada pattern bearish
+		// mixed = 5 (default sudah di-set)
 	}
 
-	// Mixed atau tidak ada pattern kuat
-	return 5
+	// Terapkan divergence bonus/penalty (sinyal reversal berkonviksi tinggi)
+	if pat != nil {
+		switch pat.RSIDivergence {
+		case "BULLISH":
+			score += 4 // divergence bullish = sinyal pembalikan kuat ke atas
+		case "BEARISH":
+			score -= 4 // divergence bearish = sinyal pembalikan kuat ke bawah
+		}
+
+		switch pat.MACDDivergence {
+		case "BULLISH":
+			score += 2
+		case "BEARISH":
+			score -= 2
+		}
+	}
+
+	if score > 10 {
+		score = 10
+	}
+	if score < 0 {
+		score = 0
+	}
+	return score
 }
 
 // calcGrade menentukan grade dari total skor

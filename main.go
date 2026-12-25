@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"log"
+	"os"
+	"time"
 
 	"api-trade/config"
 	"api-trade/database"
@@ -14,11 +17,37 @@ import (
 )
 
 func main() {
+	command := "serve"
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	if len(os.Args) > 2 || (command != "serve" && command != "db-check" && command != "db-migrate") {
+		log.Fatal("Usage: api-trade [serve|db-check|db-migrate]")
+	}
 	// Load config dari .env
 	cfg := config.Load()
+	if command != "serve" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		db, err := database.Open(ctx, cfg)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer database.Close(db)
+		if command == "db-migrate" {
+			if err := database.Migrate(ctx, db, true); err != nil {
+				log.Fatal("PostgreSQL migration failed; inspect database permissions and schema")
+			}
+			log.Println("PostgreSQL schema ready (v1, v2, outcomes, scans, v3)")
+		} else {
+			log.Println("PostgreSQL connection verified; schema unchanged")
+		}
+		return
+	}
 
-	// Koneksi ke database Supabase
+	// Koneksi ke PostgreSQL
 	database.Connect(cfg)
+	defer database.Close(database.DB)
 
 	// Setup Fiber
 	app := fiber.New(fiber.Config{

@@ -1,0 +1,74 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"api-trade/models"
+	"api-trade/services/analysisv3"
+	"github.com/gofiber/fiber/v3"
+)
+
+type handlerMarket struct{}
+
+func (handlerMarket) Instrument(context.Context, string) (analysisv3.Instrument, error) {
+	return analysisv3.Instrument{Exchange: "bybit", MarketType: "linear_perpetual", Symbol: "BTCUSDT", QuoteCurrency: "USDT", SettleCurrency: "USDT", TickSize: "0.01"}, nil
+}
+func (handlerMarket) Ticker(context.Context, string) (analysisv3.Ticker, error) {
+	return analysisv3.Ticker{Symbol: "BTCUSDT", Last: 117.8702, Bid: 117.86, Ask: 117.88, Volume24h: 1000000, AsOf: time.Now()}, nil
+}
+func (handlerMarket) Candles(_ context.Context, _ string, tf string, at time.Time) ([]models.KlineData, error) {
+	d, _ := analysisv3.Duration(tf)
+	end := at.Truncate(d)
+	out := make([]models.KlineData, 200)
+	for i := range out {
+		p := 100 + float64(i)*0.05 + float64(i*i)*0.0002
+		start := end.Add(time.Duration(i-200) * d)
+		out[i] = models.KlineData{OpenTime: start.UnixMilli(), CloseTime: start.Add(d).UnixMilli(), Open: p - 0.1, Close: p, High: p + 0.5, Low: p - 0.5, Volume: 1000}
+	}
+	return out, nil
+}
+func (handlerMarket) Universe(context.Context, int) ([]string, error) {
+	return []string{"BTCUSDT"}, nil
+}
+
+func TestAnalysisV3HTTPContract(t *testing.T) {
+	app := fiber.New()
+	h := &AnalysisV3Handler{Service: analysisv3.New(handlerMarket{}, nil, nil)}
+	app.Get("/analyze/:symbol", h.Analyze)
+	app.Get("/scan", h.Scan)
+	for _, tt := range []struct {
+		path   string
+		status int
+	}{{"/analyze/BTC", 200}, {"/analyze/BTC?timeframe=5m", 400}, {"/scan?min_strength=invalid", 400}, {"/scan?universe_limit=0", 400}, {"/scan?top=21", 400}, {"/scan?sort_by=confidence", 400}, {"/scan?signal_mode=buy", 400}, {"/scan?timeframe=2h", 400}, {"/scan", 200}} {
+		res, e := app.Test(httptest.NewRequest("GET", tt.path, nil))
+		if e != nil {
+			t.Fatal(e)
+		}
+		var payload map[string]any
+		e = json.NewDecoder(res.Body).Decode(&payload)
+		res.Body.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if res.StatusCode != tt.status {
+			t.Fatalf("%s: %d %+v", tt.path, res.StatusCode, payload)
+		}
+		if tt.path == "/analyze/BTC" {
+			if payload["final_signal"] != "LONG" || payload["calibration_status"] != "uncalibrated" || payload["trade_plan"] == nil {
+				t.Fatal(payload)
+			}
+			for _, absent := range []string{"confidence", "final_confidence", "leverage"} {
+				if _, ok := payload[absent]; ok {
+					t.Fatalf("misleading field %s", absent)
+				}
+			}
+			if payload["ai"].(map[string]any)["status"] != "ai_unavailable" {
+				t.Fatal(payload)
+			}
+		}
+	}
+}

@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+.agents
+.codex
+.aws
+tmp
+*.exe
+*.log
+coverage*

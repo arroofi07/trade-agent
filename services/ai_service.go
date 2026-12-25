@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"log"
+	"strings"
 
 	"api-trade/config"
 	"api-trade/models"
@@ -16,6 +17,7 @@ type AIProvider interface {
 		indicators *models.IndicatorResult,
 		patterns *models.PatternResult,
 		quant *models.QuantScore,
+		dailyBias string,
 	) (*models.AIAnalysisResult, error)
 }
 
@@ -69,34 +71,44 @@ func (svc *AIService) Analyze(
 	indicators *models.IndicatorResult,
 	patterns *models.PatternResult,
 	quant *models.QuantScore,
+	dailyBias string,
 ) (*models.AIAnalysisResult, error) {
+
+	var errMsgs []string
 
 	// Coba primary
 	if svc.primary != nil {
-		result, err := svc.primary.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant)
+		result, err := svc.primary.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant, dailyBias)
 		if err == nil {
 			return result, nil
 		}
 		log.Printf("⚠️  Primary AI error: %v", err)
+		errMsgs = append(errMsgs, fmt.Sprintf("primary (%s): %v", svc.primaryName, err))
 
 		// Coba fallback
 		if svc.fallback != nil {
 			log.Println("🔄 Mencoba fallback AI...")
-			result, err = svc.fallback.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant)
+			result, err = svc.fallback.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant, dailyBias)
 			if err == nil {
 				return result, nil
 			}
 			log.Printf("⚠️  Fallback AI error: %v", err)
+			errMsgs = append(errMsgs, fmt.Sprintf("fallback: %v", err))
 		}
 	} else if svc.fallback != nil {
 		// Primary tidak tersedia, langsung ke fallback
-		result, err := svc.fallback.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant)
+		result, err := svc.fallback.AnalyzeV2(symbol, timeframe, price, change24h, volume, indicators, patterns, quant, dailyBias)
 		if err == nil {
 			return result, nil
 		}
 		log.Printf("⚠️  Fallback AI error: %v", err)
+		errMsgs = append(errMsgs, fmt.Sprintf("fallback: %v", err))
 	}
 
-	// Kedua AI tidak tersedia: kembalikan error
+	if len(errMsgs) > 0 {
+		return nil, fmt.Errorf("%s", strings.Join(errMsgs, "; "))
+	}
+
+	// Tidak ada provider yang dikonfigurasi
 	return nil, fmt.Errorf("semua AI provider tidak tersedia atau API key tidak dikonfigurasi")
 }
