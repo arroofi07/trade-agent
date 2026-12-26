@@ -128,7 +128,11 @@ func (s *Service) analyzeAt(parent context.Context, symbol, tf string, asOf time
 				results <- computed{frame, nil}
 				return
 			}
-			quant := NewQuantService().Score(ind, pat, closed[len(closed)-1].Close)
+			price := closed[len(closed)-1].Close
+			if frameTF == tf && ticker.Last > 0 {
+				price = ticker.Last
+			}
+			quant := NewQuantService().Score(ind, pat, price)
 			frame.Indicators = &IndicatorValues{IndicatorResult: ind, Funding: ticker.Funding}
 			frame.Patterns = pat
 			frame.Signal = quant.Signal
@@ -151,16 +155,12 @@ func (s *Service) analyzeAt(parent context.Context, symbol, tf string, asOf time
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	for _, frameTF := range timeframes {
-		if a.Frames[frameTF].Quality.Status != "valid" {
-			a.wait("invalid_timeframe_data:" + frameTF)
-		}
-	}
 	primary := a.Frames[tf]
 	a.DirectionScore = primary.DirectionScore
 	a.Strength = primary.Strength
 	a.Grade = grade(a.Strength)
-	if len(a.Reasons) > 0 {
+	if primary.Quality.Status != "valid" {
+		a.wait("invalid_timeframe_data:" + tf)
 		return s.complete(ctx, a)
 	}
 	s.applyDecision(a)
@@ -192,16 +192,8 @@ func (s *Service) applyDecision(a *Analysis) {
 			a.Opposing = append(a.Opposing, tf)
 		}
 	}
-	// Primary already carries the candidate direction. Other intraday WAIT votes
-	// are neutral; only an opposing 15m/1h/4h vote blocks the trade.
-	if len(a.Opposing) > 0 {
-		a.wait("opposing_mtf")
-		return
-	}
-	if daily != "WAIT" && daily != candidate {
-		a.wait("daily_conflict")
-		return
-	}
+	// V2 keeps the primary quant direction. Other timeframe votes are recorded
+	// for diagnostics; WAIT or opposing votes do not by themselves force WAIT.
 	plan, err := BuildPlan(candidate, a.Ticker, primary.Indicators.ATR, a.Instrument.TickSize)
 	if err != nil {
 		a.wait("risk_gate:" + err.Error())

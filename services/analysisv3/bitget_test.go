@@ -185,7 +185,8 @@ func TestBitgetCandlesPreservePrecisionAndUTCGranularity(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed, quality := ClosedCandles(rows, "1h", fixtureTime)
-	if quality.Status != "valid" || closed[0].Close != fixtureCandles("1h", fixtureTime)[0].Close {
+	fixture := fixtureCandles("1h", fixtureTime)
+	if quality.Status != "valid" || len(closed) != 100 || closed[0].Close != fixture[len(fixture)-100].Close {
 		t.Fatalf("%+v", quality)
 	}
 	if _, err := b.Candles(context.Background(), "BTCUSDT", "5m", fixtureTime); err == nil {

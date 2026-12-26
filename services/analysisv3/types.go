@@ -10,7 +10,7 @@ import (
 	"api-trade/models"
 )
 
-const StrategyVersion = "futures-v3.3"
+const StrategyVersion = "futures-v3.4"
 const PromptVersion = "validator-v3.1"
 
 var timeframes = []string{"15m", "1h", "4h", "1d"}

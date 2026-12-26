@@ -10,7 +10,13 @@ import (
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// ClosedCandles validates against the last boundary at the fixed analysis time.
+const (
+	v2CandleLimit = 100
+	v2MinCandles  = 60
+)
+
+// ClosedCandles keeps the V2 analysis window: the latest 100 candles, including
+// the still-running candle, and at least 60 bars so newer listings can score.
 // Identical duplicates are collapsed; conflicting duplicates are rejected.
 func ClosedCandles(input []models.KlineData, tf string, asOf time.Time) ([]models.KlineData, Quality) {
 	q := Quality{Status: "valid", Reasons: []string{}}
@@ -29,7 +35,7 @@ func ClosedCandles(input []models.KlineData, tf string, asOf time.Time) ([]model
 	sort.Slice(rows, func(i, j int) bool { return rows[i].OpenTime < rows[j].OpenTime })
 	closed := make([]models.KlineData, 0, len(rows))
 	for _, c := range rows {
-		if c.OpenTime >= boundary {
+		if c.OpenTime > boundary {
 			continue
 		}
 		if c.OpenTime <= 0 || c.OpenTime%step != 0 || c.CloseTime != c.OpenTime+step {
@@ -52,8 +58,8 @@ func ClosedCandles(input []models.KlineData, tf string, asOf time.Time) ([]model
 		}
 		closed = append(closed, c)
 	}
-	if len(closed) > 200 {
-		closed = closed[len(closed)-200:]
+	if len(closed) > v2CandleLimit {
+		closed = closed[len(closed)-v2CandleLimit:]
 	}
 	q.CandleCount = len(closed)
 	if len(closed) == 0 {
@@ -61,12 +67,13 @@ func ClosedCandles(input []models.KlineData, tf string, asOf time.Time) ([]model
 		q.Reasons = append(q.Reasons, "missing_candles")
 		return nil, q
 	}
-	lastClose := time.UnixMilli(closed[len(closed)-1].CloseTime).UTC()
+	last := closed[len(closed)-1]
+	lastClose := time.UnixMilli(last.CloseTime).UTC()
 	q.LastClose = &lastClose
-	if lastClose.UnixMilli() != boundary {
+	if last.OpenTime != boundary && last.CloseTime != boundary {
 		return bad("stale_candles")
 	}
-	if len(closed) < 100 {
+	if len(closed) < v2MinCandles {
 		return bad("insufficient_candles")
 	}
 	volume := 0.0

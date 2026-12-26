@@ -24,7 +24,7 @@ func fixtureCandles(tf string, at time.Time) []models.KlineData {
 func TestCandleValidation(t *testing.T) {
 	for _, tf := range timeframes {
 		rows, q := ClosedCandles(fixtureCandles(tf, fixtureTime), tf, fixtureTime)
-		if q.Status != "valid" || len(rows) != 200 {
+		if q.Status != "valid" || len(rows) != 100 {
 			t.Fatalf("%s: %+v", tf, q)
 		}
 	}
@@ -44,6 +44,7 @@ func TestCandleValidation(t *testing.T) {
 		{"gap", func(r []models.KlineData) []models.KlineData { return append(r[:50], r[51:]...) }, "invalid"},
 		{"stale", func(r []models.KlineData) []models.KlineData { return r[:len(r)-1] }, "invalid"},
 		{"short", func(r []models.KlineData) []models.KlineData { return r[150:] }, "invalid"},
+		{"v2_listing", func(r []models.KlineData) []models.KlineData { return r[len(r)-89:] }, "valid"},
 		{"high", func(r []models.KlineData) []models.KlineData { r[4].High = r[4].Low; return r }, "invalid"},
 		{"nan", func(r []models.KlineData) []models.KlineData { r[4].Close = math.NaN(); return r }, "invalid"},
 		{"negative_volume", func(r []models.KlineData) []models.KlineData { r[4].Volume = -1; return r }, "invalid"},

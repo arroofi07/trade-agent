@@ -61,7 +61,7 @@ The response includes:
 | `daily_bias` | BULLISH, BEARISH or NEUTRAL |
 | `ai` | Validation status, provider, verdict and short explanation |
 | `final_signal` | LONG, SHORT or WAIT |
-| `reasons` | Machine-readable reasons such as `daily_conflict` or `ai_unavailable` |
+| `reasons` | Machine-readable reasons such as `quant_neutral` or `ai_unavailable` |
 | `trade_plan` | Final validated levels, or `null` whenever signal is WAIT |
 | `persistence` | `saved`, `failed`, or `disabled` (test/embedded service without a store) |
 | `strategy_version`, `prompt_version` | Versions needed to identify reproducible behavior |
@@ -76,10 +76,11 @@ synchronized.
 
 ## Decision rules
 
-1. Fetch up to 201 raw candles for each required timeframe, remove the running
-   candle, and retain at most 200 closed candles. Require at least 100 consecutive
-   candles and the expected latest close. Reject invalid OHLCV, gaps, conflicting
-   duplicates and all-zero candle volume. Identical duplicates are collapsed.
+1. Fetch up to 201 raw candles for each required timeframe and keep the latest
+   100 bars, including the still-running candle, matching V2. Require at least 60
+   consecutive candles so newer listings can be scored. Reject invalid OHLCV,
+   gaps, conflicting duplicates and all-zero candle volume. Identical duplicates
+   are collapsed.
 2. Compute full-precision indicators. StochRSI uses RSI14, a 14-value stochastic
    window, SMA3 K and SMA3 D. Flat RSI/stochastic windows use neutral 50. Pattern
    scoring uses neutral 5 plus bullish minus bearish points and divergence
@@ -87,11 +88,13 @@ synchronized.
    trend contexts and cannot both be emitted for one candle.
 3. Keep the existing direction thresholds and component weights as a baseline:
    LONG requires total >65 and trend >=15; SHORT requires total <35 and trend <=8.
-   These are heuristic rules, not fitted performance claims.
-4. Keep the primary-timeframe direction when no other 15m/1h/4h vote opposes it.
-   Neutral WAIT votes on the other intraday frames do not block the trade.
-   Reject an opposing daily direction. Any missing or invalid required timeframe
-   produces WAIT.
+   Primary-timeframe scoring uses the live last price, matching V2. These are
+   heuristic rules, not fitted performance claims.
+4. Keep the primary-timeframe quant direction. Other timeframe votes are
+   recorded, but WAIT or opposing votes, including daily bias, do not by
+   themselves force WAIT. A missing or invalid primary timeframe produces WAIT.
+   Incomplete secondary timeframes stay visible in the payload and do not block
+   the primary setup.
 5. Require 24h turnover >=250,000 USDT and primary ATR/last price in 0.1%–4.5%.
    Entry reference is ask for LONG and bid for SHORT. SL distance is 2 ATR. Round
    to instrument tick size, recompute risk, then construct 1.5R/2.5R/4R targets.

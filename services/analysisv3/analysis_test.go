@@ -171,9 +171,20 @@ func TestAIAndRiskGates(t *testing.T) {
 			}
 		})
 	}
-	for _, m := range []*fakeMarket{{missingTF: "4h"}, {invalidTF: "1d"}, {volume: 1}} {
+	for _, m := range []*fakeMarket{{missingTF: "4h"}, {invalidTF: "1d"}} {
 		v := &fakeValidator{verdict: "approve"}
 		s := fixtureService(m, v, nil)
+		a, e := s.Analyze(context.Background(), "BTC", "1h")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if a.Signal != "LONG" || a.Plan == nil || v.calls.Load() != 1 {
+			t.Fatalf("v2 keeps primary long when another timeframe is incomplete: %+v", a)
+		}
+	}
+	{
+		v := &fakeValidator{verdict: "approve"}
+		s := fixtureService(&fakeMarket{volume: 1}, v, nil)
 		a, e := s.Analyze(context.Background(), "BTC", "1h")
 		if e != nil {
 			t.Fatal(e)
@@ -204,8 +215,8 @@ func TestMTFOppositeVotesAndDailyConflict(t *testing.T) {
 		daily.Signal = "SHORT"
 		a.Frames["1d"] = daily
 		s.applyDecision(a)
-		if a.Signal != "WAIT" || a.Plan != nil {
-			t.Fatal("opposing daily accepted")
+		if a.Signal == "WAIT" || a.Plan == nil || a.DailyBias != "BEARISH" {
+			t.Fatal("v2 keeps the primary direction when daily bias disagrees")
 		}
 	}
 	a, _ := s.Analyze(context.Background(), "BTC", "1h")
@@ -217,7 +228,7 @@ func TestMTFOppositeVotesAndDailyConflict(t *testing.T) {
 		a.Frames[tf] = f
 	}
 	s.applyDecision(a)
-	if a.Signal != "WAIT" || len(a.Supporting) != 1 || len(a.Opposing) != 2 {
+	if a.Signal != "LONG" || a.Plan == nil || len(a.Supporting) != 1 || len(a.Opposing) != 2 {
 		t.Fatalf("counted votes in wrong direction: %+v", a)
 	}
 	a, _ = s.Analyze(context.Background(), "BTC", "1h")
