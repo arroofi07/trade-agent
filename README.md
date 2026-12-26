@@ -2,7 +2,7 @@
 
 Proyek ini adalah backend API berbasis Go untuk analisis pasar crypto secara otomatis menggunakan kombinasi:
 
-- data market realtime (utama: Indodax),
+- data market realtime (V1: Indodax; analisis futures V2/V3: Bitget),
 - indikator teknikal,
 - pattern recognition,
 - scoring kuantitatif,
@@ -24,7 +24,7 @@ Project ini menggunakan arsitektur layer sederhana dan mudah di-scale:
   HTTP handler untuk endpoint crypto (v1 & v2).
 - `services/`  
   Seluruh business logic:
-  - market provider (`IndodaxService`, dll),
+  - market provider Indodax untuk V1 dan Bitget USDT perpetual untuk analisis futures V2/V3,
   - indikator teknikal,
   - pattern analysis,
   - quantitative scoring,
@@ -36,7 +36,9 @@ Project ini menggunakan arsitektur layer sederhana dan mudah di-scale:
 
 ## Alur Analisis (V2)
 
-Untuk endpoint `analyze-v2`, alurnya secara high-level:
+Untuk endpoint `analyze-v2`, data ticker, candle multi-timeframe, dan funding
+rate diambil dari kontrak perpetual USDT Bitget. Timeframe V2 yang didukung:
+`15m`, `1h`, `4h`, dan `1d`. Alurnya secara high-level:
 
 1. Ambil ticker realtime + OHLCV (candles).
 2. Hitung indikator teknikal.
@@ -75,7 +77,11 @@ Base URL default: `http://localhost:3000`
 - `GET /api/crypto/analyze-v2/:symbol?timeframe=1h` (v2)
 - `GET /api/crypto/history/:symbol?limit=20`
 
-Contoh symbol yang umum dipakai di project ini adalah pasangan berbasis IDR (mis. `BTCIDR`, `ETHIDR`), dengan normalisasi symbol yang fleksibel.
+Endpoint V1 dan market legacy memakai pasangan berbasis IDR (mis. `BTCIDR`,
+`ETHIDR`). Untuk analisis V2/V3 gunakan simbol futures Bitget berbasis USDT
+(mis. `BTCUSDT`, `IDOLUSDT`).
+Contoh endpoint V2: `GET /api/analyze-v2/IDOLUSDT?timeframe=1h`; simbol harus
+merupakan kontrak perpetual USDT aktif di Bitget.
 
 ## Konfigurasi Environment
 

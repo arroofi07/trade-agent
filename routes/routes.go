@@ -17,8 +17,10 @@ import (
 // Setup mendaftarkan semua route ke instance Fiber
 func Setup(app *fiber.App, cfg *config.Config) {
 	// Inisialisasi semua service
-	// Indodax: data market spot IDR (summaries + tradingview history_v2, ~180 req/menit publik)
+	// V1 tetap menggunakan data market spot Indodax.
 	marketSvc := services.NewIndodaxService()
+	// V2 futures analysis uses Bitget USDT perpetual market data.
+	v2MarketSvc := services.NewBitgetFuturesMarketService()
 	indicatorSvc := services.NewIndicatorService()
 	gptSvc := services.NewGPTService(cfg)
 	// V2 services
@@ -27,7 +29,7 @@ func Setup(app *fiber.App, cfg *config.Config) {
 	aiSvc := services.NewAIService(cfg)
 
 	// Inisialisasi handler
-	cryptoHandler := handlers.NewCryptoHandler(marketSvc, indicatorSvc, gptSvc, patternSvc, quantSvc, aiSvc)
+	cryptoHandler := handlers.NewCryptoHandler(marketSvc, v2MarketSvc, indicatorSvc, gptSvc, patternSvc, quantSvc, aiSvc)
 
 	// ==========================================
 	// Health Check

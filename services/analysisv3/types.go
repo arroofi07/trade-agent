@@ -39,18 +39,22 @@ type Instrument struct {
 }
 
 type Ticker struct {
-	Symbol      string    `json:"symbol"`
-	Last        float64   `json:"last"`
-	Bid         float64   `json:"bid"`
-	Ask         float64   `json:"ask"`
-	Volume24h   float64   `json:"volume_24h_usdt"`
-	Mark        *float64  `json:"mark_price"`
-	Index       *float64  `json:"index_price"`
-	Funding     *float64  `json:"funding_rate"`
-	NextFunding *int64    `json:"next_funding_at_ms"`
-	AsOf        time.Time `json:"as_of"`
-	Missing     []string  `json:"missing"`
-	Invalid     []string  `json:"invalid"`
+	Symbol        string    `json:"symbol"`
+	Last          float64   `json:"last"`
+	Bid           float64   `json:"bid"`
+	Ask           float64   `json:"ask"`
+	Volume24h     float64   `json:"volume_24h_usdt"`
+	Mark          *float64  `json:"mark_price"`
+	Index         *float64  `json:"index_price"`
+	Funding       *float64  `json:"funding_rate"`
+	NextFunding   *int64    `json:"next_funding_at_ms"`
+	AsOf          time.Time `json:"as_of"`
+	Missing       []string  `json:"missing"`
+	Invalid       []string  `json:"invalid"`
+	Change24h     *float64  `json:"-"`
+	High24h       *float64  `json:"-"`
+	Low24h        *float64  `json:"-"`
+	BaseVolume24h *float64  `json:"-"`
 }
 
 type Market interface {

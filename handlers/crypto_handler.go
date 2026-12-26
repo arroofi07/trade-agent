@@ -2,10 +2,8 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
+	"log/slog"
 	"math"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +22,7 @@ import (
 // CryptoHandler menyimpan semua dependencies untuk handler crypto
 type CryptoHandler struct {
 	market    services.MarketService // bisa Binance atau CoinGecko
+	v2Market  services.V2MarketService
 	indicator *services.IndicatorService
 	gpt       *services.GPTService
 	// V2 services
@@ -48,6 +47,7 @@ var scanCache = struct {
 // NewCryptoHandler membuat instance handler baru
 func NewCryptoHandler(
 	market services.MarketService,
+	v2Market services.V2MarketService,
 	indicator *services.IndicatorService,
 	gpt *services.GPTService,
 	pattern *services.PatternService,
@@ -56,6 +56,7 @@ func NewCryptoHandler(
 ) *CryptoHandler {
 	return &CryptoHandler{
 		market:    market,
+		v2Market:  v2Market,
 		indicator: indicator,
 		gpt:       gpt,
 		pattern:   pattern,
@@ -345,7 +346,7 @@ func (h *CryptoHandler) AnalyzeV2(c fiber.Ctx) error {
 	timeframe := c.Query("timeframe", "1h")
 
 	// 1. Ambil harga realtime
-	ticker, err := h.market.GetTicker(symbol)
+	ticker, err := h.v2Market.GetTicker(symbol)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{
 			Error:   "MARKET_ERROR",
@@ -360,7 +361,7 @@ func (h *CryptoHandler) AnalyzeV2(c fiber.Ctx) error {
 	volume, _ := strconv.ParseFloat(ticker.QuoteVolume, 64)
 
 	// 2. Ambil klines untuk timeframe utama (100 candle)
-	klines, err := h.market.GetKlines(symbol, timeframe, 100)
+	klines, err := h.v2Market.GetKlines(symbol, timeframe, 100)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{
 			Error:   "KLINES_ERROR",
@@ -384,15 +385,24 @@ func (h *CryptoHandler) AnalyzeV2(c fiber.Ctx) error {
 	quantScore := h.quant.Score(indicators, patterns, price)
 
 	// 6. Multi-timeframe analysis (15m, 4h, 1d concurrent) + funding rate fetch concurrent
-	frCh := make(chan float64, 1)
+	type fundingResult struct {
+		rate float64
+		err  error
+	}
+	frCh := make(chan fundingResult, 1)
 	go func() {
-		frCh <- fetchFundingRate(symbol)
+		rate, err := h.v2Market.GetFundingRate(symbol)
+		frCh <- fundingResult{rate: rate, err: err}
 	}()
 
-	mtf := h.calcMTF(symbol, timeframe, *indicators, *quantScore)
+	mtf := h.calcMTF(h.v2Market, symbol, timeframe, *indicators, *quantScore)
 
-	// Selesaikan funding rate fetch dan simpan ke indicators
-	indicators.FundingRate = <-frCh
+	funding := <-frCh
+	if funding.err != nil {
+		slog.Warn("v2_funding_rate_unavailable", "symbol", symbol, "error", funding.err)
+	} else {
+		indicators.FundingRate = funding.rate
+	}
 
 	// 7. AI validation using the configured provider
 	aiResult, err := h.ai.Analyze(symbol, timeframe, price, change, volume, indicators, patterns, quantScore, mtf.DailyBias)
@@ -736,7 +746,7 @@ func (h *CryptoHandler) GetPerformance(c fiber.Ctx) error {
 }
 
 // calcMTF menjalankan analisis multi-timeframe (15m & 4h) secara concurrent
-func (h *CryptoHandler) calcMTF(symbol, primaryTF string, primaryIndicators models.IndicatorResult, primaryQuant models.QuantScore) models.MTFAnalysis {
+func (h *CryptoHandler) calcMTF(market services.CandleService, symbol, primaryTF string, primaryIndicators models.IndicatorResult, primaryQuant models.QuantScore) models.MTFAnalysis {
 	type tfResult struct {
 		tf    string
 		ind   *models.IndicatorResult
@@ -755,7 +765,7 @@ func (h *CryptoHandler) calcMTF(symbol, primaryTF string, primaryIndicators mode
 	ch := make(chan tfResult, len(otherTFs))
 	for _, tf := range otherTFs {
 		go func(t string) {
-			kl, err := h.market.GetKlines(symbol, t, 100)
+			kl, err := market.GetKlines(symbol, t, 100)
 			if err != nil {
 				ch <- tfResult{tf: t, err: err}
 				return
@@ -1174,7 +1184,7 @@ func (h *CryptoHandler) scanSingleCoin(symbol, timeframe string, minConfidence i
 	}
 	patterns := h.pattern.Analyze(klines)
 	quantScore := h.quant.Score(indicators, patterns, price)
-	mtf := h.calcMTF(symbol, timeframe, *indicators, *quantScore)
+	mtf := h.calcMTF(h.market, symbol, timeframe, *indicators, *quantScore)
 	aiResult, err := h.ai.Analyze(symbol, timeframe, price, change, volume, indicators, patterns, quantScore, mtf.DailyBias)
 	if err != nil {
 		aiResult = &models.AIAnalysisResult{
@@ -1461,52 +1471,3 @@ func minInt(a, b int) int {
 // =============================================
 // FUNDING RATE FETCH (Binance Futures)
 // =============================================
-
-// fetchFundingRate mengambil funding rate terkini dari Binance Futures public API.
-// Mengembalikan 0 jika pair tidak ditemukan atau terjadi error (graceful degradation).
-func fetchFundingRate(indodaxSymbol string) float64 {
-	binanceSymbol := indodaxToBinanceFutures(indodaxSymbol)
-	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=%s", binanceSymbol)
-
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0
-	}
-
-	var result struct {
-		LastFundingRate string `json:"lastFundingRate"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0
-	}
-
-	rate, err := strconv.ParseFloat(result.LastFundingRate, 64)
-	if err != nil {
-		return 0
-	}
-	return rate
-}
-
-// indodaxToBinanceFutures mengkonversi symbol Indodax (misal BTCIDR) ke format Binance Futures (BTCUSDT).
-func indodaxToBinanceFutures(symbol string) string {
-	s := strings.ToUpper(symbol)
-	// Hapus suffix IDR, USDT, atau USD
-	for _, suffix := range []string{"IDR", "USDT", "USD"} {
-		if strings.HasSuffix(s, suffix) {
-			s = strings.TrimSuffix(s, suffix)
-			break
-		}
-	}
-	return s + "USDT"
-}

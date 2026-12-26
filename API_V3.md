@@ -1,8 +1,9 @@
 # Futures Analysis API V3
 
-V3 analyzes active Bitget USDT-settled linear perpetual contracts. V1/V2 and their
-Indodax data source remain available with their original contracts. V3 is a
-separate baseline strategy, not a calibrated probability model or order executor.
+V3 analyzes active Bitget USDT-settled linear perpetual contracts. V1 and its
+Indodax data source remain unchanged; V2 and V3 use Bitget futures market data.
+V3 is a separate baseline strategy, not a calibrated probability model or order
+executor.
 
 ## Enable and migrate
 

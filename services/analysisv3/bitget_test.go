@@ -125,6 +125,7 @@ func TestBitgetTickerMissingInvalidAndZero(t *testing.T) {
 			return fixtureResponse(200, fixtureEnvelope([]any{map[string]string{
 				"symbol": "BTCUSDT", "lastPr": "100", "bidPr": "99", "askPr": "101",
 				"usdtVolume": "1000000", "markPrice": "100", "indexPrice": "100",
+				"baseVolume": "10000", "change24h": "-0.02", "high24h": "105", "low24h": "95",
 				"fundingRate": funding, "nextFundingTime": "1797854400000",
 				"ts": strconv.FormatInt(fixtureTime.UnixMilli(), 10),
 			}})), nil
@@ -135,6 +136,12 @@ func TestBitgetTickerMissingInvalidAndZero(t *testing.T) {
 		}
 		if ticker.AsOf.UnixMilli() != fixtureTime.UnixMilli() || ticker.Volume24h != 1000000 {
 			t.Fatalf("ticker timestamp or turnover mismatch: %+v", ticker)
+		}
+		if ticker.Change24h == nil || *ticker.Change24h != -0.02 ||
+			ticker.High24h == nil || *ticker.High24h != 105 ||
+			ticker.Low24h == nil || *ticker.Low24h != 95 ||
+			ticker.BaseVolume24h == nil || *ticker.BaseVolume24h != 10000 {
+			t.Fatalf("Bitget 24h market fields were not parsed: %+v", ticker)
 		}
 		if funding == "0" && (ticker.Funding == nil || *ticker.Funding != 0) {
 			t.Fatal("valid zero funding lost")

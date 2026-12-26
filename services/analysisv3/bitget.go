@@ -275,6 +275,10 @@ type bitgetTicker struct {
 	Bid         string `json:"bidPr"`
 	Ask         string `json:"askPr"`
 	Volume      string `json:"usdtVolume"`
+	BaseVolume  string `json:"baseVolume"`
+	Change24h   string `json:"change24h"`
+	High24h     string `json:"high24h"`
+	Low24h      string `json:"low24h"`
 	Mark        string `json:"markPrice"`
 	Index       string `json:"indexPrice"`
 	Funding     string `json:"fundingRate"`
@@ -342,6 +346,10 @@ func (b *Bitget) Ticker(ctx context.Context, symbol string) (Ticker, error) {
 		}
 		*field.dst = &v
 	}
+	t.Change24h = optionalNumber(r.Change24h, false, true)
+	t.High24h = optionalNumber(r.High24h, true, false)
+	t.Low24h = optionalNumber(r.Low24h, true, false)
+	t.BaseVolume24h = optionalNumber(r.BaseVolume, false, false)
 	if r.Timestamp == "" {
 		t.Missing = append(t.Missing, "timestamp")
 	} else if ms, e := strconv.ParseInt(r.Timestamp, 10, 64); e != nil || ms <= 0 {
@@ -359,6 +367,17 @@ func (b *Bitget) Ticker(ctx context.Context, symbol string) (Ticker, error) {
 	sort.Strings(t.Missing)
 	sort.Strings(t.Invalid)
 	return t, nil
+}
+
+func optionalNumber(raw string, mustBePos, allowNegative bool) *float64 {
+	if raw == "" {
+		return nil
+	}
+	v, err := number(raw)
+	if err != nil || (!allowNegative && v < 0) || (mustBePos && v == 0) {
+		return nil
+	}
+	return &v
 }
 
 func (b *Bitget) Candles(ctx context.Context, symbol, tf string, asOf time.Time) ([]models.KlineData, error) {
