@@ -65,6 +65,23 @@ func TestCandleValidation(t *testing.T) {
 	}
 }
 
+func TestRunningCandleLastCloseIsCompletedBoundary(t *testing.T) {
+	rows := fixtureCandles("1h", fixtureTime)
+	running := rows[len(rows)-1]
+	running.OpenTime = running.CloseTime
+	running.CloseTime += time.Hour.Milliseconds()
+	closed, q := ClosedCandles(append(rows, running), "1h", fixtureTime)
+	if q.Status != "valid" || q.LastClose == nil {
+		t.Fatalf("%+v", q)
+	}
+	if q.LastClose.After(fixtureTime) {
+		t.Fatalf("running candle reported a future last_close: %s", q.LastClose.Format(time.RFC3339))
+	}
+	if closed[len(closed)-1].OpenTime != fixtureTime.Truncate(time.Hour).UnixMilli() {
+		t.Fatal("running candle was dropped")
+	}
+}
+
 func TestRiskPlan(t *testing.T) {
 	quote := Ticker{Last: 100, Bid: 99.9, Ask: 100.1, Volume24h: 1000000}
 	for _, signal := range []string{"LONG", "SHORT"} {

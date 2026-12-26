@@ -298,6 +298,19 @@ func TestScanParityCacheAndPartial(t *testing.T) {
 	}
 }
 
+func TestPrepareExecutionRestoresSoftAIWait(t *testing.T) {
+	v := &fakeValidator{verdict: "insufficient_data"}
+	s := fixtureService(&fakeMarket{}, v, nil)
+	a, e := s.Analyze(context.Background(), "BTC", "1h")
+	if e != nil || a.Signal != "WAIT" || a.Plan != nil {
+		t.Fatalf("%+v %v", a, e)
+	}
+	ready := s.PrepareExecution(context.Background(), a)
+	if ready.Signal != "LONG" || ready.Plan == nil || ready.AI.Verdict != "insufficient_data" {
+		t.Fatalf("%+v", ready)
+	}
+}
+
 func TestPrepareExecutionRetriesUnavailableAI(t *testing.T) {
 	v := &fakeValidator{unavailable: true}
 	s := fixtureService(&fakeMarket{}, v, nil)

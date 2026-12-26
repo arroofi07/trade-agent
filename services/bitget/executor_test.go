@@ -31,6 +31,12 @@ type fakeAPI struct {
 	isolateOnReread bool
 	leverageCall    int
 	holdSide        string
+	afterFill       bool
+	filled          []position
+	unprotectedFill bool
+	closes          int
+	closeErr        error
+	closeHoldSide   string
 }
 
 type fakeJournal struct{ records map[string]ExecutionRecord }
@@ -59,7 +65,12 @@ func (f *fakeAPI) Account(context.Context, string) (account, error) {
 	}
 	return acc, nil
 }
-func (f *fakeAPI) Positions(context.Context) ([]position, error) { return f.positions, nil }
+func (f *fakeAPI) Positions(context.Context) ([]position, error) {
+	if f.afterFill {
+		return f.filled, nil
+	}
+	return f.positions, nil
+}
 func (f *fakeAPI) TodayNetProfit(context.Context, time.Time) (float64, error) {
 	return f.netProfit, f.pnlErr
 }
@@ -82,13 +93,38 @@ func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (
 	if f.orderErr != nil {
 		return orderResponse{}, f.orderErr
 	}
+	holdSide := "long"
+	if order["side"] == "sell" {
+		holdSide = "short"
+	}
+	fill := position{
+		Symbol: order["symbol"], HoldSide: holdSide, Total: order["size"], OpenPrice: "100",
+		StopLoss: order["presetStopLossPrice"], TakeProfit: order["presetStopSurplusPrice"],
+	}
+	if f.unprotectedFill {
+		fill.StopLoss, fill.TakeProfit = "", ""
+	}
+	f.filled = []position{fill}
+	f.afterFill = true
 	return orderResponse{OrderID: "test-order"}, nil
+}
+
+func (f *fakeAPI) ClosePosition(_ context.Context, _ string, holdSide string) error {
+	f.closes++
+	f.closeHoldSide = holdSide
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	f.filled = nil
+	f.afterFill = false
+	return nil
 }
 
 func newFakeExecutor(f *fakeAPI) *Executor {
 	settings := Settings{RiskPercent: 10, DailyLossLimit: 25, MaxLeverage: 15, MaxOpenPositions: 2}
 	e := newExecutor(f, settings, &fakeJournal{})
 	e.now = func() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
+	e.fillWait = 0
 	return e
 }
 
@@ -97,7 +133,7 @@ func validAnalysis() *analysisv3.Analysis {
 		ID: "analysis-123", Instrument: analysisv3.Instrument{Symbol: "BTCUSDT"},
 		Timeframe: "1h", AsOf: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
 		Ticker: analysisv3.Ticker{AsOf: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)},
-		Signal: "LONG", Plan: &analysisv3.TradePlan{
+		Signal: "LONG", Strength: 80, Plan: &analysisv3.TradePlan{
 			Signal: "LONG", Entry: 100, StopLoss: 98.02, Targets: [3]float64{103.02, 105, 108},
 		},
 		AI: analysisv3.Validation{Status: "validated", Verdict: "approve"},
@@ -141,7 +177,7 @@ func TestExecutorSubmitsProtectedIsolatedOrderWithinDailyRisk(t *testing.T) {
 		t.Fatalf("size exceeded risk/margin limits: %s %v", f.order["size"], err)
 	}
 	second := e.Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
-	if second[0].Status != "duplicate" || f.submissions != 1 {
+	if (second[0].Status != "duplicate" && second[0].Reason != "position_already_open") || f.submissions != 1 {
 		t.Fatalf("duplicate scan submitted another order: %+v", second)
 	}
 }
@@ -225,6 +261,7 @@ func TestExecutorRejectsDefiniteBitgetOrderErrors(t *testing.T) {
 	journal := &fakeJournal{}
 	e := newExecutor(f, Settings{RiskPercent: 10, DailyLossLimit: 25, MaxLeverage: 15, MaxOpenPositions: 2}, journal)
 	e.now = func() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
+	e.fillWait = 0
 	result := e.Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
 	if result[0].Status != "rejected" || !strings.Contains(result[0].Reason, "43006") || f.submissions != 1 {
 		t.Fatalf("definite rejection: %+v submitted=%d", result[0], f.submissions)
@@ -244,13 +281,58 @@ func TestExecutorFallsBackToHoldModeWhenPosModeMissing(t *testing.T) {
 	}
 }
 
-func TestExecutorRequiresAIApproval(t *testing.T) {
+func TestExecutorRequiresStrengthAbove56(t *testing.T) {
 	f := validFakeAPI()
 	a := validAnalysis()
-	a.AI = analysisv3.Validation{Status: "ai_unavailable"}
+	a.Strength = 56
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{a})
-	if result[0].Reason != "ai_approval_required" || f.submissions != 0 {
+	if result[0].Reason != "below_min_strength" || f.submissions != 0 {
 		t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+	}
+}
+
+func TestExecutorAllowsSoftAIOutcomesWhenStrengthAbove56(t *testing.T) {
+	for _, ai := range []analysisv3.Validation{
+		{Status: "ai_unavailable"},
+		{Status: "validated", Verdict: "insufficient_data"},
+		{Status: "validated", Verdict: "approve"},
+	} {
+		f := validFakeAPI()
+		a := validAnalysis()
+		a.AI = ai
+		result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{a})
+		if result[0].Status != "submitted" || f.submissions != 1 {
+			t.Fatalf("ai=%+v result=%+v submitted=%d", ai, result[0], f.submissions)
+		}
+	}
+}
+
+func TestExecutorRejectsExplicitAIReject(t *testing.T) {
+	f := validFakeAPI()
+	a := validAnalysis()
+	a.AI = analysisv3.Validation{Status: "validated", Verdict: "reject"}
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{a})
+	if result[0].Reason != "ai_rejected" || f.submissions != 0 {
+		t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+	}
+}
+
+func TestExecutorClosesUnprotectedFill(t *testing.T) {
+	f := validFakeAPI()
+	f.unprotectedFill = true
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "closed_unprotected" || f.submissions != 1 || f.closes != 1 {
+		t.Fatalf("result=%+v submitted=%d closes=%d", result[0], f.submissions, f.closes)
+	}
+}
+
+func TestExecutorReportsCloseFailureForUnprotectedFill(t *testing.T) {
+	f := validFakeAPI()
+	f.unprotectedFill = true
+	f.closeErr = fmt.Errorf("close rejected")
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "close_failed" || f.closes != 1 {
+		t.Fatalf("result=%+v closes=%d", result[0], f.closes)
 	}
 }
 

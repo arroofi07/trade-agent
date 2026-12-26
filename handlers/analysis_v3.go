@@ -52,11 +52,15 @@ func (h *AnalysisV3Handler) Scan(c fiber.Ctx) error {
 }
 
 func scanOptions(c fiber.Ctx) (analysisv3.ScanOptions, error) {
+	return scanOptionsWithMinStrength(c, "30")
+}
+
+func scanOptionsWithMinStrength(c fiber.Ctx, minStrengthDefault string) (analysisv3.ScanOptions, error) {
 	options := analysisv3.ScanOptions{Timeframe: strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1h"))), SignalMode: strings.ToLower(c.Query("signal_mode", "all")), SortBy: strings.ToLower(c.Query("sort_by", "strength")), Universe: strings.ToLower(strings.TrimSpace(c.Query("universe", "popular")))}
 	for name, field := range map[string]struct {
 		value    *int
 		fallback string
-	}{"universe_limit": {&options.UniverseLimit, "40"}, "top": {&options.Top, "10"}, "min_strength": {&options.MinStrength, "30"}} {
+	}{"universe_limit": {&options.UniverseLimit, "40"}, "top": {&options.Top, "10"}, "min_strength": {&options.MinStrength, minStrengthDefault}} {
 		v, err := strconv.Atoi(c.Query(name, field.fallback))
 		if err != nil {
 			return options, c.Status(400).JSON(fiber.Map{"error": "INVALID_QUERY", "message": name + " must be an integer"})
@@ -97,10 +101,14 @@ func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
 	if !h.authorizeExecution(c) {
 		return nil
 	}
-	options, err := scanOptions(c)
+	options, err := scanOptionsWithMinStrength(c, strconv.Itoa(analysisv3.MinExecuteStrength))
 	if err != nil {
 		return err
 	}
+	if options.MinStrength < analysisv3.MinExecuteStrength {
+		options.MinStrength = analysisv3.MinExecuteStrength
+	}
+	options.ForExecution = true
 	out, err := h.Service.Scan(c.Context(), options)
 	if err != nil {
 		return v3Error(c, err)
@@ -123,6 +131,14 @@ func (h *AnalysisV3Handler) ExecuteSymbol(c fiber.Ctx) error {
 		return v3Error(c, err)
 	}
 	ready := h.Service.PrepareExecution(c.Context(), a)
+	if ready.Strength < analysisv3.MinExecuteStrength {
+		return c.JSON(fiber.Map{
+			"analysis": ready,
+			"executions": []bitget.Execution{{
+				AnalysisID: ready.ID, Symbol: ready.Instrument.Symbol, Status: "rejected", Reason: "below_min_strength",
+			}},
+		})
+	}
 	return c.JSON(fiber.Map{
 		"analysis": ready, "executions": h.Executor.Execute(c.Context(), []*analysisv3.Analysis{ready}),
 	})

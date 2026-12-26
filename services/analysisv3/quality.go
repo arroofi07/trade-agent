@@ -68,7 +68,13 @@ func ClosedCandles(input []models.KlineData, tf string, asOf time.Time) ([]model
 		return nil, q
 	}
 	last := closed[len(closed)-1]
-	lastClose := time.UnixMilli(last.CloseTime).UTC()
+	// The running candle's scheduled close is still in the future. Report the
+	// last completed boundary so validators do not treat the snapshot as ahead of as_of.
+	lastCloseMs := last.CloseTime
+	if last.OpenTime == boundary {
+		lastCloseMs = boundary
+	}
+	lastClose := time.UnixMilli(lastCloseMs).UTC()
 	q.LastClose = &lastClose
 	if last.OpenTime != boundary && last.CloseTime != boundary {
 		return bad("stale_candles")

@@ -90,11 +90,20 @@ type account struct {
 }
 
 type position struct {
-	Symbol    string `json:"symbol"`
-	HoldSide  string `json:"holdSide"`
-	Total     string `json:"total"`
-	OpenPrice string `json:"openPriceAvg"`
-	StopLoss  string `json:"stopLoss"`
+	Symbol     string `json:"symbol"`
+	HoldSide   string `json:"holdSide"`
+	Total      string `json:"total"`
+	OpenPrice  string `json:"openPriceAvg"`
+	StopLoss   string `json:"stopLoss"`
+	TakeProfit string `json:"takeProfit"`
+}
+
+type closePositionsResult struct {
+	SuccessList []orderResponse `json:"successList"`
+	FailureList []struct {
+		Symbol   string `json:"symbol"`
+		ErrorMsg string `json:"errorMsg"`
+	} `json:"failureList"`
 }
 
 type closedPosition struct {
@@ -205,6 +214,7 @@ type api interface {
 	SetMarginMode(context.Context, string) error
 	SetLeverage(context.Context, string, int, string) error
 	PlaceMarketOrder(context.Context, map[string]string) (orderResponse, error)
+	ClosePosition(context.Context, string, string) error
 }
 
 type Client struct {
@@ -405,6 +415,25 @@ func (c *Client) PlaceMarketOrder(ctx context.Context, order map[string]string) 
 	return result, err
 }
 
+func (c *Client) ClosePosition(ctx context.Context, symbol, holdSide string) error {
+	body := map[string]string{"symbol": symbol, "productType": productType}
+	if holdSide != "" {
+		body["holdSide"] = holdSide
+	}
+	var result closePositionsResult
+	if err := c.request(ctx, http.MethodPost, "/api/v2/mix/order/close-positions", body, true, &result); err != nil {
+		return err
+	}
+	if len(result.FailureList) > 0 {
+		msg := result.FailureList[0].ErrorMsg
+		if msg == "" {
+			msg = "Bitget close position failed"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
 type Executor struct {
 	api            api
 	journal        Journal
@@ -414,6 +443,7 @@ type Executor struct {
 	batchRisk      float64
 	batchPositions int
 	batchSymbols   map[string]bool
+	fillWait       time.Duration
 }
 
 func NewExecutor(settings Settings, journal Journal) (*Executor, error) {
@@ -431,7 +461,7 @@ func NewExecutor(settings Settings, journal Journal) (*Executor, error) {
 }
 
 func newExecutor(api api, settings Settings, journal Journal) *Executor {
-	return &Executor{api: api, journal: journal, settings: settings, now: time.Now}
+	return &Executor{api: api, journal: journal, settings: settings, now: time.Now, fillWait: 500 * time.Millisecond}
 }
 
 func (e *Executor) Execute(ctx context.Context, candidates []*analysisv3.Analysis) []Execution {
@@ -465,8 +495,12 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		result.Reason = "no_executable_trade_plan"
 		return result
 	}
-	if a.AI.Status != "validated" || a.AI.Verdict != "approve" {
-		result.Reason = "ai_approval_required"
+	if a.Strength < analysisv3.MinExecuteStrength {
+		result.Reason = "below_min_strength"
+		return result
+	}
+	if a.AI.Status == "validated" && a.AI.Verdict == "reject" {
+		result.Reason = "ai_rejected"
 		return result
 	}
 	clientOID := stableClientOID(a)
@@ -703,27 +737,122 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 			}
 			return result
 		}
-		result.Status, result.Reason = "unknown", "order_submission_uncertain"
-		record.Status = "unknown"
-		if updateErr := e.journal.Update(ctx, record); updateErr != nil {
-			result.Reason = "order_submission_and_journal_update_failed"
-		}
-		return result
+		return e.settleFill(ctx, result, record, a, size, positionMode, "unknown", "order_submission_uncertain")
 	}
 	if orderResult.OrderID == "" {
-		result.Status, result.Reason = "unknown", "order_confirmation_missing"
-		record.Status = "unknown"
-		if updateErr := e.journal.Update(ctx, record); updateErr != nil {
-			result.Reason = "order_confirmation_and_journal_update_failed"
+		return e.settleFill(ctx, result, record, a, size, positionMode, "unknown", "order_confirmation_missing")
+	}
+	result.OrderID = orderResult.OrderID
+	record.ExchangeOrderID = orderResult.OrderID
+	return e.settleFill(ctx, result, record, a, size, positionMode, "submitted", "")
+}
+
+func (e *Executor) settleFill(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, size float64, positionMode, status, reason string) Execution {
+	if e.fillWait > 0 {
+		timer := time.NewTimer(e.fillWait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
 		}
+	}
+	pos, found, inspectErr := e.findOpenPosition(ctx, a.Instrument.Symbol)
+	if inspectErr != nil {
+		result.Status, result.Reason = "unknown", "fill_verification_unavailable"
+		record.Status = "unknown"
+		_ = e.journal.Update(ctx, record)
 		return result
 	}
+	if !found {
+		if status == "submitted" {
+			result.Status, result.Reason = "rejected", "fill_not_found"
+			record.Status = "rejected"
+		} else {
+			result.Status, result.Reason = status, reason
+			record.Status = status
+		}
+		_ = e.journal.Update(ctx, record)
+		return result
+	}
+	if mismatch := fillMismatch(pos, a.Signal, size); mismatch != "" || !positionProtected(pos) {
+		return e.closeUnprotected(ctx, result, record, a, positionMode, pos)
+	}
 	result.Status = "submitted"
-	result.OrderID = orderResult.OrderID
-	record.Status, record.ExchangeOrderID = "submitted", orderResult.OrderID
+	if reason != "" && status != "submitted" {
+		result.Reason = reason
+	}
+	record.Status = "submitted"
 	if err := e.journal.Update(ctx, record); err != nil {
 		result.Status, result.Reason = "unknown", "order_submitted_journal_update_failed"
 	}
+	return result
+}
+
+func (e *Executor) findOpenPosition(ctx context.Context, symbol string) (position, bool, error) {
+	positions, err := e.api.Positions(ctx)
+	if err != nil {
+		return position{}, false, err
+	}
+	for _, p := range positions {
+		if p.Symbol != symbol {
+			continue
+		}
+		size, parseErr := finiteNumber(p.Total)
+		if parseErr != nil {
+			return position{}, false, parseErr
+		}
+		if size > 0 {
+			return p, true, nil
+		}
+	}
+	return position{}, false, nil
+}
+
+func fillMismatch(pos position, signal string, size float64) string {
+	got, err := finiteNumber(pos.Total)
+	if err != nil || got <= 0 {
+		return "fill_size_mismatch"
+	}
+	if math.Abs(got-size) > math.Max(size*0.02, 1e-8) {
+		return "fill_size_mismatch"
+	}
+	want := "long"
+	if signal == "SHORT" {
+		want = "short"
+	}
+	side := strings.ToLower(strings.TrimSpace(pos.HoldSide))
+	if side != "" && side != want {
+		return "fill_side_mismatch"
+	}
+	return ""
+}
+
+func positionProtected(pos position) bool {
+	stop, stopErr := finiteNumber(pos.StopLoss)
+	take, takeErr := finiteNumber(pos.TakeProfit)
+	return stopErr == nil && takeErr == nil && stop > 0 && take > 0
+}
+
+func (e *Executor) closeUnprotected(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, positionMode string, pos position) Execution {
+	holdSide := ""
+	if positionMode == "hedge" {
+		holdSide = strings.ToLower(strings.TrimSpace(pos.HoldSide))
+		if holdSide == "" {
+			holdSide = "long"
+			if a.Signal == "SHORT" {
+				holdSide = "short"
+			}
+		}
+	}
+	if err := e.api.ClosePosition(ctx, a.Instrument.Symbol, holdSide); err != nil {
+		result.Status, result.Reason = "close_failed", "unprotected_or_mismatched_fill"
+		record.Status = "close_failed"
+		_ = e.journal.Update(ctx, record)
+		return result
+	}
+	result.Status, result.Reason = "closed_unprotected", "unprotected_or_mismatched_fill"
+	record.Status = "closed_unprotected"
+	_ = e.journal.Update(ctx, record)
 	return result
 }
 

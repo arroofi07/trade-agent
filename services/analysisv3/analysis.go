@@ -327,7 +327,7 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 			continue
 		}
 		out.Scanned++
-		if r.a.Signal == "WAIT" || r.a.Strength < options.MinStrength {
+		if r.a.Strength < options.MinStrength || (r.a.Signal == "WAIT" && !(options.ForExecution && softAIWait(r.a))) {
 			reason := "wait"
 			if r.a.Signal != "WAIT" && r.a.Strength < options.MinStrength {
 				reason = "below_min_strength"
@@ -341,7 +341,11 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 			}
 			continue
 		}
-		if options.SignalMode != "all" && strings.ToUpper(options.SignalMode) != r.a.Signal {
+		signal := r.a.Signal
+		if signal == "WAIT" {
+			signal = r.a.Frames[options.Timeframe].Signal
+		}
+		if options.SignalMode != "all" && strings.ToUpper(options.SignalMode) != signal {
 			continue
 		}
 		out.Candidates = append(out.Candidates, r.a)
@@ -439,30 +443,73 @@ func approved(a *Analysis) bool {
 	return executableSignal(a) && a.AI.Status == "validated" && a.AI.Verdict == "approve"
 }
 
-// PrepareExecution retries AI approval for a directional candidate and refreshes
-// the live quote so a previously unavailable validator can still become executable.
+func aiRejected(a *Analysis) bool {
+	return a != nil && a.AI.Status == "validated" && a.AI.Verdict == "reject"
+}
+
+func softAIWait(a *Analysis) bool {
+	if a == nil || a.Signal != "WAIT" || aiRejected(a) {
+		return false
+	}
+	primary := a.Frames[a.Timeframe]
+	if primary.Signal != "LONG" && primary.Signal != "SHORT" {
+		return false
+	}
+	if a.AI.Status == "ai_unavailable" || a.AI.Verdict == "insufficient_data" {
+		return true
+	}
+	return containsReason(a.Reasons, "ai_insufficient_data") || containsReason(a.Reasons, "ai_unavailable")
+}
+
+func (s *Service) restoreExecutionPlan(a *Analysis) bool {
+	if a == nil || aiRejected(a) {
+		return false
+	}
+	if executableSignal(a) {
+		return true
+	}
+	if !softAIWait(a) {
+		return false
+	}
+	primary := a.Frames[a.Timeframe]
+	if primary.Indicators == nil {
+		return false
+	}
+	plan, err := BuildPlan(primary.Signal, a.Ticker, primary.Indicators.ATR, a.Instrument.TickSize)
+	if err != nil {
+		return false
+	}
+	a.Signal = primary.Signal
+	a.Plan = plan
+	return true
+}
+
+// PrepareExecution retries AI for a directional candidate, restores a trade plan
+// after a soft AI wait, and refreshes the live quote before execution.
 func (s *Service) PrepareExecution(ctx context.Context, a *Analysis) *Analysis {
 	out := cloneAnalysis(a)
-	if !executableSignal(out) || approved(out) || s.validator == nil {
+	if aiRejected(out) {
 		return out
 	}
-	out.AI = s.validator.Validate(ctx, out)
-	if out.AI.Status == "validated" {
-		switch out.AI.Verdict {
-		case "approve":
-		case "reject", "insufficient_data":
-			out.wait("ai_" + out.AI.Verdict)
-			return out
-		default:
+	if s.validator != nil && !approved(out) && (executableSignal(out) || softAIWait(out)) {
+		out.AI = s.validator.Validate(ctx, out)
+		if out.AI.Status == "validated" {
+			switch out.AI.Verdict {
+			case "approve", "insufficient_data":
+			case "reject":
+				out.wait("ai_reject")
+				return out
+			default:
+				out.AI = Validation{Status: "ai_unavailable"}
+			}
+		} else {
 			out.AI = Validation{Status: "ai_unavailable"}
 		}
-	} else {
-		out.AI = Validation{Status: "ai_unavailable"}
+		if out.AI.Status == "ai_unavailable" && !containsReason(out.Reasons, "ai_unavailable") {
+			out.Reasons = append(out.Reasons, "ai_unavailable")
+		}
 	}
-	if out.AI.Status == "ai_unavailable" && !containsReason(out.Reasons, "ai_unavailable") {
-		out.Reasons = append(out.Reasons, "ai_unavailable")
-	}
-	if !executableSignal(out) {
+	if !s.restoreExecutionPlan(out) {
 		return out
 	}
 	ticker, err := s.market.Ticker(ctx, out.Instrument.Symbol)

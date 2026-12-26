@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -199,7 +200,50 @@ func TestExecuteSymbolRequiresBearerAndRunsAnalysis(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != 200 || executor.calls != 1 {
-		t.Fatalf("status=%d executor_calls=%d", res.StatusCode, executor.calls)
+	if res.StatusCode != 200 || executor.calls != 0 {
+		t.Fatalf("strength below 57 must not execute: status=%d executor_calls=%d", res.StatusCode, executor.calls)
+	}
+}
+
+type strongHandlerMarket struct{ handlerMarket }
+
+func (strongHandlerMarket) Ticker(context.Context, string) (analysisv3.Ticker, error) {
+	last := 100 + 199*0.08 + 1.2*math.Sin(199.0/3+2.4)
+	return analysisv3.Ticker{Symbol: "BTCUSDT", Last: last, Bid: last - 0.05, Ask: last + 0.05, Volume24h: 1000000, AsOf: time.Now()}, nil
+}
+func (strongHandlerMarket) Candles(_ context.Context, _ string, tf string, at time.Time) ([]models.KlineData, error) {
+	d, _ := analysisv3.Duration(tf)
+	end := at.Truncate(d)
+	out := make([]models.KlineData, 200)
+	for i := range out {
+		p := 100 + float64(i)*0.08 + 1.2*math.Sin(float64(i)/3+2.4)
+		start := end.Add(time.Duration(i-200) * d)
+		out[i] = models.KlineData{OpenTime: start.UnixMilli(), CloseTime: start.Add(d).UnixMilli(), Open: p - 0.12, Close: p, High: p + 0.3, Low: p - 0.3, Volume: 2000 + float64(i)*8}
+	}
+	return out, nil
+}
+
+func TestExecuteSymbolRunsWhenStrengthAbove56(t *testing.T) {
+	executor := &handlerExecutor{}
+	app := fiber.New()
+	h := &AnalysisV3Handler{
+		Service: analysisv3.New(strongHandlerMarket{}, nil, nil), Executor: executor,
+		AutomationToken: "0123456789abcdef0123456789abcdef",
+	}
+	app.Post("/analyze/:symbol/execute", h.ExecuteSymbol)
+	req := httptest.NewRequest("POST", "/analyze/BTC/execute", nil)
+	req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	res, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status=%d", res.StatusCode)
+	}
+	if executor.calls != 1 {
+		var payload map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&payload)
+		t.Fatalf("executor_calls=%d payload=%v", executor.calls, payload)
 	}
 }

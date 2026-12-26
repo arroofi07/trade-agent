@@ -187,17 +187,21 @@ Sebelum mengaktifkan:
    risiko posisi terbuka sampai stop-loss; posisi terbuka tanpa stop-loss
    atau mode posisi yang tidak terdeteksi menghentikan pembukaan trade baru.
 5. Untuk live, mulai dari risiko kecil dan verifikasi order serta SL/TP di akun
-   Bitget. Executor menolak selisih harga di atas 0,5%, quote eksekusi basi,
-   scan yang tidak menyelesaikan satu simbol pun, sinyal tanpa persetujuan AI,
-   data saldo/posisi/PnL yang tidak lengkap, dan order duplikat. Jika hasil submit tidak pasti, catatannya
-   tetap terkunci agar scan berikutnya tidak mengulang order otomatis.
-   Perhitungan sizing menyisihkan cadangan fee round-trip estimasi 0,2%;
-   fee/slippage aktual dapat berbeda.
+   Bitget. Executor mengeksekusi kandidat `signal_strength > 56` yang punya arah
+   LONG/SHORT dan rencana trade. AI `insufficient_data` atau tidak tersedia
+   tidak menahan order; penolakan AI eksplisit tetap menahan. Executor menolak
+   selisih harga di atas 0,5%, quote eksekusi basi, scan yang tidak menyelesaikan
+   satu simbol pun, data saldo/posisi/PnL yang tidak lengkap, dan order duplikat.
+   Setelah order terkirim, fill serta SL/TP dicek. Jika posisi terbuka tanpa
+   proteksi atau fill tidak sesuai rencana, posisi langsung ditutup. Jika hasil
+   submit tidak pasti, catatannya tetap terkunci agar scan berikutnya tidak
+   mengulang order otomatis. Perhitungan sizing menyisihkan cadangan fee
+   round-trip estimasi 0,2%; fee/slippage aktual dapat berbeda.
 
 Panggilan endpoint (token harus dikirim sebagai header, bukan query string):
 
 ```http
-POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe=gainer&universe_limit=40&top=10&min_strength=30
+POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe=gainer&universe_limit=40&top=10&min_strength=57
 Authorization: Bearer <BITGET_AUTOMATION_TOKEN>
 
 POST /api/crypto/analyze-v3/BTCUSDT/execute?timeframe=1h

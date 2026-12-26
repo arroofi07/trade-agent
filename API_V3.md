@@ -66,7 +66,7 @@ The response includes:
 | `persistence` | `saved`, `failed`, or `disabled` (test/embedded service without a store) |
 | `strategy_version`, `prompt_version` | Versions needed to identify reproducible behavior |
 
-The ticker is a current quote, while `as_of` selects only fully closed candles.
+The ticker is a current quote. `as_of` is the analysis cutoff. Each timeframe keeps the latest 100 candles, including the still-running bar, matching V2. `quality.last_close` is the last completed candle close, not the scheduled close of a running bar.
 Funding zero is preserved as zero; missing/invalid funding is null with an explicit
 quality marker. Optional funding/mark/index gaps do not silently become zero and
 are visible to the validator. Missing/invalid execution quote or volume blocks a
@@ -178,7 +178,8 @@ An optional executor is available through
 `POST /api/crypto/scan-opportunities-v3/execute` and
 `POST /api/crypto/analyze-v3/:symbol/execute`. Read-only `GET` analysis and
 scan routes never place orders. Both execution routes require `Authorization: Bearer
-<BITGET_AUTOMATION_TOKEN>`. Enable only one mode. Demo uses
+<BITGET_AUTOMATION_TOKEN>`. Execution only considers candidates with
+`signal_strength` greater than 56 (`min_strength` default 57 on execute). Enable only one mode. Demo uses
 `BITGET_TESTNET_AUTO_TRADE=true` plus demo API credentials and sends the Bitget
 demo-trading header. Live uses `BITGET_LIVE_AUTO_TRADE=true` plus
 `BITGET_API_KEY`, `BITGET_API_SECRET`, and `BITGET_PASSPHRASE`, and trades with
@@ -188,13 +189,19 @@ automation token of at least 32 characters. Apply
 enabling execution. Live mode must not reuse demo API keys.
 
 Analysis and execution both use Bitget USDT perpetual market data. The executor
-uses public Bitget prices for a final price-drift check. It retries AI
-validation for directional candidates whose first validator attempt was
-unavailable. It rejects price drift above 0.5%, stale execution quotes,
-scans that completed no symbols, repeated positions, missing AI approval,
-stop-loss data, and insufficient balance/risk limits. A scan that finished
-some symbols still executes the completed AI-approved candidates. Orders request isolated margin, cap leverage at 15x, and attach
-stop-loss plus the first target. It reserves an estimated 0.2% round-trip fee
+uses public Bitget prices for a final price-drift check. Execution requires
+`signal_strength > 56`, a LONG or SHORT direction, and a trade plan. AI
+`insufficient_data` or `ai_unavailable` does not block execution; an explicit
+AI `reject` still does. If analysis ended WAIT only because of a soft AI
+outcome, execution rebuilds the trade plan from the primary timeframe. It
+rejects price drift above 0.5%, stale execution quotes, scans that completed
+no symbols, repeated positions, ATR outside the plan range, stop-loss data,
+and insufficient balance/risk limits. A scan that finished some symbols still
+executes the completed eligible candidates. Orders request isolated margin,
+cap leverage at 15x, and attach stop-loss plus the first target. After submit,
+the executor verifies fill side, size, stop-loss, and take-profit. If the
+position is open but unprotected or the fill does not match the plan, it
+closes the position immediately. It reserves an estimated 0.2% round-trip fee
 in order sizing; actual fees and slippage can differ. Risk defaults are 10% of
 USDT equity per position and a 25 USDT daily loss ceiling; open risk to
 existing stop-losses counts against that ceiling. Missing PnL, position mode,

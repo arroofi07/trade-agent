@@ -19,7 +19,9 @@ import (
 const validatorV3Prompt = `Validate the supplied futures candidate using only the supplied market data.
 You may approve or reject it, but must never reverse LONG/SHORT, set confidence, change trade levels, or recommend leverage.
 signal_strength is an uncalibrated heuristic, NOT a probability of profit. Evaluate trend, momentum, divergence, timeframe support and missing/invalid data.
-Use insufficient_data when the supplied evidence cannot support validation. Explain briefly in Indonesian without revealing private reasoning.
+as_of is the analysis cutoff. quality.last_close is the last completed candle close and must not be treated as a future timestamp. The latest candle in each timeframe may still be running, matching V2.
+Use insufficient_data only when required primary-timeframe evidence is actually missing or invalid. Optional gaps such as next_funding, or a still-running latest candle, are not enough by themselves to reject validation.
+Explain briefly in Indonesian without revealing private reasoning.
 Return exactly one JSON object with these two required fields and no other fields:
 {"verdict":"approve|reject|insufficient_data","reason":"brief explanation"}`
 

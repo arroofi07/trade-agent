@@ -10,8 +10,9 @@ import (
 	"api-trade/models"
 )
 
-const StrategyVersion = "futures-v3.4"
-const PromptVersion = "validator-v3.1"
+const StrategyVersion = "futures-v3.5"
+const PromptVersion = "validator-v3.2"
+const MinExecuteStrength = 57 // execute only when signal_strength > 56
 
 var timeframes = []string{"15m", "1h", "4h", "1d"}
 
@@ -149,6 +150,7 @@ type ScanOptions struct {
 	SignalMode    string `json:"signal_mode"`
 	SortBy        string `json:"sort_by"`
 	Universe      string `json:"universe"`
+	ForExecution  bool   `json:"-"`
 }
 
 func (o ScanOptions) Validate() error {
@@ -170,7 +172,7 @@ func (o ScanOptions) Validate() error {
 	return nil
 }
 func (o ScanOptions) key() string {
-	return fmt.Sprintf("%s|%s|%d|%d|%d|%s|%s|%s", StrategyVersion, o.Timeframe, o.UniverseLimit, o.Top, o.MinStrength, o.SignalMode, o.SortBy, o.Universe)
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%s|%s|%s|exec=%t", StrategyVersion, o.Timeframe, o.UniverseLimit, o.Top, o.MinStrength, o.SignalMode, o.SortBy, o.Universe, o.ForExecution)
 }
 
 type Skipped struct {
