@@ -17,7 +17,7 @@ import (
 type handlerMarket struct{}
 
 func (handlerMarket) Instrument(context.Context, string) (analysisv3.Instrument, error) {
-	return analysisv3.Instrument{Exchange: "bybit", MarketType: "linear_perpetual", Symbol: "BTCUSDT", QuoteCurrency: "USDT", SettleCurrency: "USDT", TickSize: "0.01"}, nil
+	return analysisv3.Instrument{Exchange: "bitget", MarketType: "linear_perpetual", Symbol: "BTCUSDT", QuoteCurrency: "USDT", SettleCurrency: "USDT", TickSize: "0.01"}, nil
 }
 func (handlerMarket) Ticker(context.Context, string) (analysisv3.Ticker, error) {
 	return analysisv3.Ticker{Symbol: "BTCUSDT", Last: 117.8702, Bid: 117.86, Ask: 117.88, Volume24h: 1000000, AsOf: time.Now()}, nil

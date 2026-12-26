@@ -147,14 +147,14 @@ Jika kamu mau, saya bisa lanjutkan step berikutnya: buatkan `API_REFERENCE.md` k
 
 ## Futures API V3 (opt-in)
 
-Implementasi Bybit USDT perpetual tersedia melalui API v3 yang terpisah dari
+Implementasi Bitget USDT perpetual tersedia melalui API v3 yang terpisah dari
 v1/v2. Default `ANALYSIS_V3_ENABLED=false`. Lihat [panduan API v3](API_V3.md)
 untuk migrasi snapshot, aktivasi, kontrak response, aturan analisis, dan pengujian.
 
 ## Bitget demo futures execution (opt-in)
 
 Executor Bitget hanya mengirim order ke demo trading (`paptrading=1`); tidak ada
-mode live. Sinyal masih dianalisis dari Bybit, lalu order demo Bitget hanya boleh
+mode live. Sinyal dianalisis dari data market Bitget, lalu order demo Bitget hanya boleh
 dikirim melalui endpoint `POST /api/crypto/scan-opportunities-v3/execute`.
 Endpoint scan `GET` tetap read-only. Lindungi endpoint execution dengan token
 bearer rahasia dan panggil hanya dari scheduler tepercaya.

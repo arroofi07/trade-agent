@@ -1,6 +1,6 @@
 # Futures Analysis API V3
 
-V3 analyzes active Bybit USDT-settled linear perpetual contracts. V1/V2 and their
+V3 analyzes active Bitget USDT-settled linear perpetual contracts. V1/V2 and their
 Indodax data source remain available with their original contracts. V3 is a
 separate baseline strategy, not a calibrated probability model or order executor.
 
@@ -49,7 +49,7 @@ The response includes:
 | `instrument` | Exchange, market type, canonical symbol, quote/settlement currency, tick size |
 | `as_of` | Fixed UTC candle snapshot cutoff used for all four timeframes |
 | `analyzed_at` | Time the analysis and AI validation finished |
-| `ticker` | Latest Bybit quote, turnover in USDT, mark/index prices, funding, server timestamp |
+| `ticker` | Latest Bitget quote, turnover in USDT, mark/index prices, funding, server timestamp |
 | `ticker.missing`, `ticker.invalid` | Distinguish absent or invalid fields from actual zero values |
 | `timeframes` | `15m`, `1h`, `4h`, `1d`, each with quality, indicators, patterns and quant direction |
 | `direction_score` | Existing quant baseline's bullish direction score, 0–100 |
@@ -171,7 +171,9 @@ token of at least 32 characters. Apply `migrations/005_bitget_executions.sql`
 or run `go run . db-migrate` before enabling it. The implementation sends the
 Bitget demo-trading header and has no live-trading mode.
 
-Execution uses Bybit analysis with a Bitget quote/contract check. It rejects
+Analysis and execution both use Bitget USDT perpetual market data. The executor
+uses public Bitget prices for a final price-drift check and sends orders only to
+demo trading. It rejects
 price drift above 0.5%, stale or partial scans, repeated positions, missing
 AI approval, stop-loss data, and insufficient balance/risk limits. Orders request
 isolated margin, cap leverage at 15x, and attach stop-loss plus the first target.
@@ -200,7 +202,7 @@ production database. Tests cover legacy route availability, v3 feature flag,
 validation, indicator precision, both trade directions, MTF, AI fallback/rejection,
 scan parity/cache/partial results and snapshot failure handling.
 
-Integration references: [Bybit instruments](https://bybit-exchange.github.io/docs/v5/market/instrument),
-[Bybit tickers](https://bybit-exchange.github.io/docs/v5/market/tickers),
-[Bybit candles](https://bybit-exchange.github.io/docs/v5/market/kline), and
+Integration references: Bitget [contract configuration](https://www.bitget.com/api-doc/contract/market/Get-All-Symbols-Contracts),
+[tickers](https://www.bitget.com/api-doc/contract/market/Get-Ticker),
+[candles](https://www.bitget.com/api-doc/contract/market/Get-Candle-Data), and
 [OpenAI structured outputs and JSON-mode validation](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat).

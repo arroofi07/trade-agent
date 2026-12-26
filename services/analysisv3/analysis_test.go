@@ -32,7 +32,7 @@ func (m *fakeMarket) Instrument(ctx context.Context, s string) (Instrument, erro
 	if e != nil {
 		return Instrument{}, e
 	}
-	return Instrument{"bybit", "linear_perpetual", symbol, "USDT", "USDT", "0.01"}, nil
+	return Instrument{"bitget", "linear_perpetual", symbol, "USDT", "USDT", "0.01"}, nil
 }
 func (m *fakeMarket) Ticker(ctx context.Context, s string) (Ticker, error) {
 	if s == m.blocked {

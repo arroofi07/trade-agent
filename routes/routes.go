@@ -62,7 +62,7 @@ func Setup(app *fiber.App, cfg *config.Config) {
 
 	crypto := api.Group("/crypto")
 	if cfg.AnalysisV3Enabled {
-		v3 := &handlers.AnalysisV3Handler{Service: analysisv3.New(analysisv3.NewBybit(), services.NewV3Validator(cfg), database.V3Store{DB: database.DB})}
+		v3 := &handlers.AnalysisV3Handler{Service: analysisv3.New(analysisv3.NewBitget(), services.NewV3Validator(cfg), database.V3Store{DB: database.DB})}
 		if cfg.BitgetTestnetAutoTrade {
 			settings := bitget.Settings{
 				APIKey: cfg.BitgetAPIKey, APISecret: cfg.BitgetAPISecret, Passphrase: cfg.BitgetPassphrase,
