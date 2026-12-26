@@ -1,0 +1,245 @@
+package bitget
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"api-trade/services/analysisv3"
+)
+
+type fakeAPI struct {
+	contract     contract
+	ticker       ticker
+	account      account
+	positions    []position
+	netProfit    float64
+	pnlErr       error
+	order        map[string]string
+	submissions  int
+	marginCalls  int
+	leverageCall int
+	holdSide     string
+}
+
+type fakeJournal struct{ records map[string]ExecutionRecord }
+
+func (j *fakeJournal) Reserve(_ context.Context, record ExecutionRecord) (bool, error) {
+	if j.records == nil {
+		j.records = make(map[string]ExecutionRecord)
+	}
+	if _, exists := j.records[record.ClientOID]; exists {
+		return false, nil
+	}
+	j.records[record.ClientOID] = record
+	return true, nil
+}
+func (j *fakeJournal) Update(_ context.Context, record ExecutionRecord) error {
+	j.records[record.ClientOID] = record
+	return nil
+}
+
+func (f *fakeAPI) Contract(context.Context, string) (contract, error) { return f.contract, nil }
+func (f *fakeAPI) Ticker(context.Context, string) (ticker, error)     { return f.ticker, nil }
+func (f *fakeAPI) Account(context.Context, string) (account, error)   { return f.account, nil }
+func (f *fakeAPI) Positions(context.Context) ([]position, error)      { return f.positions, nil }
+func (f *fakeAPI) TodayNetProfit(context.Context, time.Time) (float64, error) {
+	return f.netProfit, f.pnlErr
+}
+func (f *fakeAPI) SetMarginMode(context.Context, string) error { f.marginCalls++; return nil }
+func (f *fakeAPI) SetLeverage(_ context.Context, _ string, leverage int, holdSide string) error {
+	f.leverageCall = leverage
+	f.holdSide = holdSide
+	return nil
+}
+func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (orderResponse, error) {
+	f.submissions++
+	f.order = order
+	return orderResponse{OrderID: "test-order"}, nil
+}
+
+func newFakeExecutor(f *fakeAPI) *Executor {
+	settings := Settings{RiskPercent: 10, DailyLossLimit: 25, MaxLeverage: 15, MaxOpenPositions: 2}
+	e := newExecutor(f, settings, &fakeJournal{})
+	e.now = func() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
+	return e
+}
+
+func validAnalysis() *analysisv3.Analysis {
+	return &analysisv3.Analysis{
+		ID: "analysis-123", Instrument: analysisv3.Instrument{Symbol: "BTCUSDT"},
+		Timeframe: "1h", AsOf: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
+		Ticker: analysisv3.Ticker{AsOf: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)},
+		Signal: "LONG", Plan: &analysisv3.TradePlan{
+			Signal: "LONG", Entry: 100, StopLoss: 98.02, Targets: [3]float64{103.02, 105, 108},
+		},
+		AI: analysisv3.Validation{Status: "validated", Verdict: "approve"},
+	}
+}
+
+func validFakeAPI() *fakeAPI {
+	quoteTime := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	return &fakeAPI{
+		contract: contract{
+			Symbol: "BTCUSDT", PricePlace: "2", PriceEndStep: "0.05", SizeStep: "0.001",
+			MinSize: "0.001", MinNotional: "5", MaxLeverage: "20", SymbolStatus: "normal", QuoteCoin: "USDT",
+		},
+		ticker: ticker{
+			Symbol: "BTCUSDT", Last: "100", Bid: "99.99", Ask: "100.01",
+			Timestamp: strconv.FormatInt(quoteTime.UnixMilli(), 10),
+		},
+		account: account{Equity: "1000", Available: "1000", HoldMode: "single_hold"},
+	}
+}
+
+func TestExecutorSubmitsProtectedIsolatedOrderWithinDailyRisk(t *testing.T) {
+	f := validFakeAPI()
+	e := newFakeExecutor(f)
+	result := e.Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if len(result) != 1 || result[0].Status != "submitted" || result[0].OrderID != "test-order" {
+		t.Fatalf("execution result: %+v", result)
+	}
+	if f.submissions != 1 || f.marginCalls != 1 || f.leverageCall != 15 {
+		t.Fatalf("unexpected setup calls: %+v", f)
+	}
+	if f.order["marginMode"] != "isolated" || f.order["presetStopLossPrice"] != "98.00" ||
+		f.order["presetStopSurplusPrice"] != "103.00" || f.order["side"] != "buy" {
+		t.Fatalf("order missing safety fields: %+v", f.order)
+	}
+	size, err := finiteNumber(f.order["size"])
+	if err != nil || size*(100.01-98+100.01*feeReserve) > 25 || size*100/15 > 1000 {
+		t.Fatalf("size exceeded risk/margin limits: %s %v", f.order["size"], err)
+	}
+	second := e.Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if second[0].Status != "duplicate" || f.submissions != 1 {
+		t.Fatalf("duplicate scan submitted another order: %+v", second)
+	}
+}
+
+func TestExecutorFailsClosedForDailyLossAndUnprotectedPosition(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*fakeAPI)
+		want  string
+	}{
+		{"daily limit", func(f *fakeAPI) { f.netProfit = -25 }, "daily_loss_limit_reached"},
+		{"history unavailable", func(f *fakeAPI) { f.pnlErr = fmt.Errorf("unavailable") }, "daily_pnl_unavailable"},
+		{"unknown position mode", func(f *fakeAPI) { f.account.HoldMode = "" }, "unsupported_or_unknown_position_mode"},
+		{"open position without stop", func(f *fakeAPI) {
+			f.positions = []position{{Symbol: "ETHUSDT", Total: "1", OpenPrice: "100", StopLoss: ""}}
+		}, "open_position_missing_stop_loss"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := validFakeAPI()
+			tc.setup(f)
+			result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+			if result[0].Reason != tc.want || f.submissions != 0 {
+				t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+			}
+		})
+	}
+}
+
+func TestExecutorUsesOpenTradeSideForHedgeMode(t *testing.T) {
+	f := validFakeAPI()
+	f.account.HoldMode = "double_hold"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.order["tradeSide"] != "open" || f.holdSide != "long" {
+		t.Fatalf("hedge-mode order: result=%+v order=%+v", result[0], f.order)
+	}
+}
+
+func TestExecutorRequiresAIApproval(t *testing.T) {
+	f := validFakeAPI()
+	a := validAnalysis()
+	a.AI = analysisv3.Validation{Status: "ai_unavailable"}
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{a})
+	if result[0].Reason != "ai_approval_required" || f.submissions != 0 {
+		t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+	}
+}
+
+func TestSignUsesBitgetHMACPrehash(t *testing.T) {
+	timestamp, method, path, body, secret := "1700000000000", "POST", "/api/v2/mix/order/place-order", `{"symbol":"BTCUSDT"}`, "secret"
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(timestamp + method + path + body))
+	want := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if got := sign(secret, timestamp, method, path, body); got != want {
+		t.Fatalf("signature mismatch: %s != %s", got, want)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestClientSignsDemoOrderAndUsesDemoHeader(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	client := NewClient(Settings{APIKey: "key", APISecret: "secret", Passphrase: "pass"})
+	client.setHTTP(&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if request.Header.Get("paptrading") != "1" || request.Header.Get("ACCESS-KEY") != "key" ||
+			request.Header.Get("ACCESS-PASSPHRASE") != "pass" {
+			t.Errorf("missing Bitget demo/auth headers: %v", request.Header)
+		}
+		timestamp := strconv.FormatInt(now.UnixMilli(), 10)
+		if request.Header.Get("ACCESS-TIMESTAMP") != timestamp ||
+			request.Header.Get("ACCESS-SIGN") != sign("secret", timestamp, http.MethodPost, request.URL.RequestURI(), string(body)) {
+			t.Error("Bitget signature did not match request bytes")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"code":"00000","data":{"orderId":"demo-order"}}`)),
+		}, nil
+	})}, "https://demo.test", func() time.Time { return now })
+	order, err := client.PlaceMarketOrder(context.Background(), map[string]string{"symbol": "BTCUSDT", "size": "0.1"})
+	if err != nil || order.OrderID != "demo-order" {
+		t.Fatalf("order=%+v err=%v", order, err)
+	}
+}
+
+func TestTodayNetProfitFailsClosedOnMalformedHistory(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		data string
+		want float64
+		err  bool
+	}{
+		{
+			name: "sums current UTC day",
+			data: fmt.Sprintf(`{"list":[{"netProfit":"-10","cTime":"%d"},{"netProfit":"7","cTime":"%d"}]}`,
+				now.Add(-time.Hour).UnixMilli(), start.Add(-time.Second).UnixMilli()),
+			want: -10,
+		},
+		{name: "missing list", data: `{}`, err: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewClient(Settings{APIKey: "key", APISecret: "secret", Passphrase: "pass"})
+			client.setHTTP(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{"code":"00000","data":` + tc.data + `}`)),
+				}, nil
+			})}, "https://demo.test", func() time.Time { return now })
+			got, err := client.TodayNetProfit(context.Background(), start)
+			if (err != nil) != tc.err || (err == nil && got != tc.want) {
+				t.Fatalf("pnl=%v err=%v", got, err)
+			}
+		})
+	}
+}

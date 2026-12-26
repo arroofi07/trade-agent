@@ -43,3 +43,19 @@ func TestInvalidDatabaseSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestBitgetRiskValuesRejectInvalidNumbers(t *testing.T) {
+	if value, err := getFloatEnv("UNSET_BITGET_RISK_TEST", 10); err != nil || value != 10 {
+		t.Fatalf("fallback: %v %v", value, err)
+	}
+	for _, value := range []string{"NaN", "Inf", "not-a-number"} {
+		t.Setenv("BITGET_RISK_TEST_VALUE", value)
+		if _, err := getFloatEnv("BITGET_RISK_TEST_VALUE", 1); err == nil {
+			t.Fatalf("accepted invalid risk value %q", value)
+		}
+	}
+	t.Setenv("BITGET_LEVERAGE_TEST_VALUE", "1.5")
+	if _, err := getIntEnv("BITGET_LEVERAGE_TEST_VALUE", 15); err == nil {
+		t.Fatal("accepted fractional leverage")
+	}
+}

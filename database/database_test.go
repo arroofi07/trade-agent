@@ -41,10 +41,13 @@ func TestMigrationScope(t *testing.T) {
 		t.Fatal("legacy migration scope changed")
 	}
 	all := migrationModels(true)
-	if len(all) != 5 {
+	if len(all) != 6 {
 		t.Fatal("explicit migration must include every storage model")
 	}
 	if _, ok := all[4].(*models.AnalysisSnapshotV3); !ok {
 		t.Fatal("v3 model missing")
+	}
+	if _, ok := all[5].(*models.BitgetExecution); !ok {
+		t.Fatal("Bitget execution journal missing")
 	}
 }

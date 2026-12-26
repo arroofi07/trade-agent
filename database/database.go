@@ -81,7 +81,7 @@ func Open(ctx context.Context, cfg *config.Config) (*gorm.DB, error) {
 func migrationModels(includeV3 bool) []any {
 	list := []any{&models.AnalysisHistory{}, &models.AnalysisHistoryV2{}, &models.SignalOutcome{}, &models.ScanSnapshot{}}
 	if includeV3 {
-		list = append(list, &models.AnalysisSnapshotV3{})
+		list = append(list, &models.AnalysisSnapshotV3{}, &models.BitgetExecution{})
 	}
 	return list
 }

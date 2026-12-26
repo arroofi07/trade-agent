@@ -6,7 +6,9 @@ import (
 	"api-trade/handlers"
 	"api-trade/services"
 	"api-trade/services/analysisv3"
+	"api-trade/services/bitget"
 	"context"
+	"log"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -61,8 +63,23 @@ func Setup(app *fiber.App, cfg *config.Config) {
 	crypto := api.Group("/crypto")
 	if cfg.AnalysisV3Enabled {
 		v3 := &handlers.AnalysisV3Handler{Service: analysisv3.New(analysisv3.NewBybit(), services.NewV3Validator(cfg), database.V3Store{DB: database.DB})}
+		if cfg.BitgetTestnetAutoTrade {
+			settings := bitget.Settings{
+				APIKey: cfg.BitgetAPIKey, APISecret: cfg.BitgetAPISecret, Passphrase: cfg.BitgetPassphrase,
+				RiskPercent: cfg.BitgetRiskPercent, DailyLossLimit: cfg.BitgetDailyLossLimit,
+				MaxLeverage: cfg.BitgetMaxLeverage, MaxOpenPositions: cfg.BitgetMaxPositions,
+			}
+			executor, err := bitget.NewExecutor(settings, database.BitgetJournal{DB: database.DB})
+			if err != nil {
+				log.Printf("Bitget testnet execution disabled: %v", err)
+			} else {
+				v3.Executor = executor
+				v3.AutomationToken = cfg.BitgetAutomationToken
+			}
+		}
 		crypto.Get("/analyze-v3/:symbol", v3.Analyze)
 		crypto.Get("/scan-opportunities-v3", v3.Scan)
+		crypto.Post("/scan-opportunities-v3/execute", v3.ExecuteScan)
 	}
 
 	// GET /api/crypto/analyze/:symbol?timeframe=1h

@@ -160,6 +160,33 @@ Monitor `v3_validator_failed` and `v3_snapshot_failed` structured logs, partial
 scan counts, rejected-data reasons and latency. Do not use v3 scores as calibrated
 confidence until outcome evaluation and chronological validation are implemented.
 
+## Bitget demo execution
+
+An optional, demo-only executor is available through
+`POST /api/crypto/scan-opportunities-v3/execute`. It is separate from the
+read-only `GET` scan route and requires `Authorization: Bearer
+<BITGET_AUTOMATION_TOKEN>`. Set `ANALYSIS_V3_ENABLED=true`,
+`BITGET_TESTNET_AUTO_TRADE=true`, demo API credentials, and a random automation
+token of at least 32 characters. Apply `migrations/005_bitget_executions.sql`
+or run `go run . db-migrate` before enabling it. The implementation sends the
+Bitget demo-trading header and has no live-trading mode.
+
+Execution uses Bybit analysis with a Bitget quote/contract check. It rejects
+price drift above 0.5%, stale or partial scans, repeated positions, missing
+AI approval, stop-loss data, and insufficient balance/risk limits. Orders request
+isolated margin, cap leverage at 15x, and attach stop-loss plus the first target.
+It reserves an estimated 0.2% round-trip fee in order sizing; actual fees and
+slippage can differ. Risk defaults are 10% of USDT equity per position and a
+25 USDT daily loss ceiling; open risk to existing stop-losses counts against
+that ceiling. Missing PnL, position mode, position, contract, or journal data
+fails closed. An execution record is reserved before submission so uncertain
+submissions are not retried by scans.
+
+Use demo API credentials only. API keys and the bearer token must be supplied
+through secret environment variables, never source control or request URLs.
+The demo path has not been validated against a live Bitget demo account from
+this development environment.
+
 ## Verification
 
 ```sh

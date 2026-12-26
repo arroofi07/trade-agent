@@ -36,6 +36,9 @@ func TestV3FeatureFlagAndLegacyRoutes(t *testing.T) {
 				t.Fatal("missing legacy route: " + path)
 			}
 		}
+		if enabled && !found["POST /api/crypto/scan-opportunities-v3/execute"] {
+			t.Fatal("missing protected Bitget execution route")
+		}
 		r, e := app.Test(httptest.NewRequest("GET", "/health", nil))
 		if e != nil {
 			t.Fatal(e)

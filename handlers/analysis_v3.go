@@ -2,15 +2,23 @@ package handlers
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"strconv"
 	"strings"
 
 	"api-trade/services/analysisv3"
+	"api-trade/services/bitget"
 	"github.com/gofiber/fiber/v3"
 )
 
-type AnalysisV3Handler struct{ Service *analysisv3.Service }
+type AnalysisV3Handler struct {
+	Service  *analysisv3.Service
+	Executor interface {
+		Execute(context.Context, []*analysisv3.Analysis) []bitget.Execution
+	}
+	AutomationToken string
+}
 
 func v3Error(c fiber.Ctx, err error) error {
 	var typed *analysisv3.Error
@@ -32,6 +40,18 @@ func (h *AnalysisV3Handler) Analyze(c fiber.Ctx) error {
 }
 
 func (h *AnalysisV3Handler) Scan(c fiber.Ctx) error {
+	options, err := scanOptions(c)
+	if err != nil {
+		return err
+	}
+	out, err := h.Service.Scan(c.Context(), options)
+	if err != nil {
+		return v3Error(c, err)
+	}
+	return c.JSON(out)
+}
+
+func scanOptions(c fiber.Ctx) (analysisv3.ScanOptions, error) {
 	options := analysisv3.ScanOptions{Timeframe: strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1h"))), SignalMode: strings.ToLower(c.Query("signal_mode", "all")), SortBy: strings.ToLower(c.Query("sort_by", "strength"))}
 	for name, field := range map[string]struct {
 		value    *int
@@ -39,13 +59,38 @@ func (h *AnalysisV3Handler) Scan(c fiber.Ctx) error {
 	}{"universe_limit": {&options.UniverseLimit, "20"}, "top": {&options.Top, "5"}, "min_strength": {&options.MinStrength, "30"}} {
 		v, err := strconv.Atoi(c.Query(name, field.fallback))
 		if err != nil {
-			return c.Status(400).JSON(fiber.Map{"error": "INVALID_QUERY", "message": name + " must be an integer"})
+			return options, c.Status(400).JSON(fiber.Map{"error": "INVALID_QUERY", "message": name + " must be an integer"})
 		}
 		*field.value = v
+	}
+	return options, nil
+}
+
+func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
+	if h.Executor == nil || h.AutomationToken == "" {
+		return c.Status(503).JSON(fiber.Map{"error": "EXECUTION_DISABLED", "message": "Bitget testnet execution is not enabled"})
+	}
+	const prefix = "Bearer "
+	header := c.Get("Authorization")
+	if !strings.HasPrefix(header, prefix) {
+		return c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+	}
+	provided := strings.TrimPrefix(header, prefix)
+	if len(provided) != len(h.AutomationToken) || subtle.ConstantTimeCompare([]byte(provided), []byte(h.AutomationToken)) != 1 {
+		return c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+	}
+	options, err := scanOptions(c)
+	if err != nil {
+		return err
 	}
 	out, err := h.Service.Scan(c.Context(), options)
 	if err != nil {
 		return v3Error(c, err)
 	}
-	return c.JSON(out)
+	if out.Partial {
+		return c.Status(503).JSON(fiber.Map{"error": "PARTIAL_SCAN", "message": "partial scans cannot trigger execution", "scan": out})
+	}
+	return c.JSON(fiber.Map{
+		"scan": out, "executions": h.Executor.Execute(c.Context(), out.Candidates),
+	})
 }

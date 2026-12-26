@@ -3,12 +3,14 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"api-trade/models"
 	"api-trade/services/analysisv3"
+	"api-trade/services/bitget"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -35,6 +37,12 @@ func (handlerMarket) Universe(context.Context, int) ([]string, error) {
 	return []string{"BTCUSDT"}, nil
 }
 
+type partialHandlerMarket struct{ handlerMarket }
+
+func (partialHandlerMarket) Candles(context.Context, string, string, time.Time) ([]models.KlineData, error) {
+	return nil, errors.New("market unavailable")
+}
+
 func TestAnalysisV3HTTPContract(t *testing.T) {
 	app := fiber.New()
 	h := &AnalysisV3Handler{Service: analysisv3.New(handlerMarket{}, nil, nil)}
@@ -44,15 +52,15 @@ func TestAnalysisV3HTTPContract(t *testing.T) {
 		path   string
 		status int
 	}{{"/analyze/BTC", 200}, {"/analyze/BTC?timeframe=5m", 400}, {"/scan?min_strength=invalid", 400}, {"/scan?universe_limit=0", 400}, {"/scan?top=21", 400}, {"/scan?sort_by=confidence", 400}, {"/scan?signal_mode=buy", 400}, {"/scan?timeframe=2h", 400}, {"/scan", 200}} {
-		res, e := app.Test(httptest.NewRequest("GET", tt.path, nil))
-		if e != nil {
-			t.Fatal(e)
+		res, err := app.Test(httptest.NewRequest("GET", tt.path, nil))
+		if err != nil {
+			t.Fatal(err)
 		}
 		var payload map[string]any
-		e = json.NewDecoder(res.Body).Decode(&payload)
+		err = json.NewDecoder(res.Body).Decode(&payload)
 		res.Body.Close()
-		if e != nil {
-			t.Fatal(e)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if res.StatusCode != tt.status {
 			t.Fatalf("%s: %d %+v", tt.path, res.StatusCode, payload)
@@ -70,5 +78,63 @@ func TestAnalysisV3HTTPContract(t *testing.T) {
 				t.Fatal(payload)
 			}
 		}
+	}
+}
+
+type handlerExecutor struct{ calls int }
+
+func (e *handlerExecutor) Execute(context.Context, []*analysisv3.Analysis) []bitget.Execution {
+	e.calls++
+	return []bitget.Execution{{Status: "submitted"}}
+}
+
+func TestExecuteScanRequiresBearer(t *testing.T) {
+	executor := &handlerExecutor{}
+	app := fiber.New()
+	h := &AnalysisV3Handler{
+		Service: analysisv3.New(handlerMarket{}, nil, nil), Executor: executor,
+		AutomationToken: "0123456789abcdef0123456789abcdef",
+	}
+	app.Post("/scan/execute", h.ExecuteScan)
+	for _, tc := range []struct {
+		authorization string
+		status        int
+	}{
+		{"", 401}, {"Bearer wrong", 401},
+		{"Bearer 0123456789abcdef0123456789abcdef", 200},
+	} {
+		req := httptest.NewRequest("POST", "/scan/execute", nil)
+		req.Header.Set("Authorization", tc.authorization)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.status {
+			t.Fatalf("authorization %q: got %d, want %d", tc.authorization, res.StatusCode, tc.status)
+		}
+	}
+	if executor.calls != 1 {
+		t.Fatalf("executor called %d times", executor.calls)
+	}
+}
+
+func TestExecuteScanRejectsPartialScan(t *testing.T) {
+	executor := &handlerExecutor{}
+	app := fiber.New()
+	h := &AnalysisV3Handler{
+		Service: analysisv3.New(partialHandlerMarket{}, nil, nil), Executor: executor,
+		AutomationToken: "0123456789abcdef0123456789abcdef",
+	}
+	app.Post("/scan/execute", h.ExecuteScan)
+	req := httptest.NewRequest("POST", "/scan/execute", nil)
+	req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	res, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 503 || executor.calls != 0 {
+		t.Fatalf("status=%d executor_calls=%d", res.StatusCode, executor.calls)
 	}
 }
