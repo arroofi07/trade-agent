@@ -196,7 +196,9 @@ AI `reject` still does. If analysis ended WAIT only because of a soft AI
 outcome, execution rebuilds the trade plan from the primary timeframe. It
 rejects price drift above 0.5%, stale execution quotes, scans that completed
 no symbols, repeated positions, ATR outside the plan range, stop-loss data,
-and insufficient balance/risk limits. A scan that finished some symbols still
+and insufficient balance/risk limits. If risk sizing lands below the exchange
+minimum notional, size is raised to that minimum when remaining daily loss
+capacity and available margin still allow it. A scan that finished some symbols still
 executes the completed eligible candidates. Orders request isolated margin,
 cap leverage at 15x, and attach stop-loss plus the first target. After submit,
 the executor retries the position read for a few seconds and verifies fill

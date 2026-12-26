@@ -317,6 +317,53 @@ func TestExecutorFallsBackToHoldModeWhenPosModeMissing(t *testing.T) {
 	}
 }
 
+func btwAnalysis() *analysisv3.Analysis {
+	a := validAnalysis()
+	a.ID = "btw-analysis"
+	a.Instrument.Symbol = "BTWUSDT"
+	a.Signal = "SHORT"
+	a.Plan = &analysisv3.TradePlan{
+		Signal: "SHORT", Entry: 0.82554, StopLoss: 0.89943, Targets: [3]float64{0.71471, 0.64082, 0.52998},
+	}
+	return a
+}
+
+func btwFakeAPI() *fakeAPI {
+	f := validFakeAPI()
+	f.contract = contract{
+		Symbol: "BTWUSDT", PricePlace: "5", PriceEndStep: "0.00001", SizeStep: "1",
+		MinSize: "1", MinNotional: "5", MaxLeverage: "10", SymbolStatus: "normal", QuoteCoin: "USDT",
+	}
+	f.ticker = ticker{
+		Symbol: "BTWUSDT", Last: "0.82525", Bid: "0.82536", Ask: "0.82538",
+		Timestamp: f.ticker.Timestamp,
+	}
+	return f
+}
+
+func TestExecutorBumpsSizeToExchangeMinimumNotional(t *testing.T) {
+	f := btwFakeAPI()
+	f.account.Equity, f.account.Available, f.account.IsolatedMaxAvailable = "2.7999", "2.7999", "2.7999"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{btwAnalysis()})
+	if result[0].Status != "submitted" || f.submissions != 1 {
+		t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+	}
+	size, err := finiteNumber(f.order["size"])
+	if err != nil || size < 7 || size*0.82536 < 5 {
+		t.Fatalf("size=%s err=%v", f.order["size"], err)
+	}
+}
+
+func TestExecutorRejectsMinimumNotionalWhenDailyRiskCannotCoverBump(t *testing.T) {
+	f := btwFakeAPI()
+	f.account.Equity, f.account.Available, f.account.IsolatedMaxAvailable = "5", "5", "5"
+	f.netProfit = -24.6
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{btwAnalysis()})
+	if result[0].Reason != "below_exchange_minimum_notional" || f.submissions != 0 {
+		t.Fatalf("result=%+v submitted=%d", result[0], f.submissions)
+	}
+}
+
 func TestExecutorRequiresStrengthAbove56(t *testing.T) {
 	f := validFakeAPI()
 	a := validAnalysis()

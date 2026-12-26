@@ -198,7 +198,9 @@ Sebelum mengaktifkan:
    fill tidak sesuai, atau jika proteksi gagal dipasang. Jika pembacaan posisi
    gagal sementara, status dicatat `unknown` tanpa menutup fill yang sudah
    terkirim. Jika hasil submit tidak pasti, catatannya tetap terkunci agar scan
-   berikutnya tidak mengulang order otomatis. Perhitungan sizing menyisihkan
+   berikutnya tidak mengulang order otomatis. Jika ukuran hasil risiko masih di
+   bawah minimum notional exchange, ukuran dinaikkan ke minimum itu selama sisa
+   batas rugi harian dan margin masih cukup. Perhitungan sizing menyisihkan
    cadangan fee round-trip estimasi 0,2%; fee/slippage aktual dapat berbeda.
 
 Panggilan endpoint (token harus dikirim sebagai header, bukan query string):

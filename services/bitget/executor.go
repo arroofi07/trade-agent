@@ -651,18 +651,39 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		return result
 	}
 	leverage := min(e.settings.MaxLeverage, maxLeverage)
+	notionalMinimum, err := finiteNumber(contractInfo.MinNotional)
+	if err != nil || notionalMinimum <= 0 {
+		result.Reason = "invalid_contract_limits"
+		return result
+	}
 	rawSize := riskBudget / perUnitRisk
 	size := math.Floor((rawSize+1e-12)/sizeStep) * sizeStep
-	if size < minSize || size <= 0 || size*entry > equity*float64(leverage) {
+	minExchangeSize := minSize
+	if minNotionalSize := math.Ceil((notionalMinimum/entry-1e-12)/sizeStep) * sizeStep; minNotionalSize > minExchangeSize {
+		minExchangeSize = minNotionalSize
+	}
+	bumpedToExchangeMinimum := false
+	if size < minExchangeSize {
+		size = minExchangeSize
+		bumpedToExchangeMinimum = true
+	}
+	if size <= 0 || size*entry > equity*float64(leverage) {
 		result.Reason = "size_below_minimum_or_leverage_limit"
 		return result
 	}
-	if size*perUnitRisk > riskBudget*(1+1e-9) || size*entry/float64(leverage) > available {
+	riskCap := riskBudget
+	if bumpedToExchangeMinimum {
+		riskCap = remainingDailyRisk
+	}
+	if size*perUnitRisk > riskCap*(1+1e-9) || size*entry/float64(leverage) > available {
+		if bumpedToExchangeMinimum && size*perUnitRisk > remainingDailyRisk*(1+1e-9) {
+			result.Reason = "below_exchange_minimum_notional"
+			return result
+		}
 		result.Reason = "position_exceeds_risk_or_available_margin"
 		return result
 	}
-	notionalMinimum, err := finiteNumber(contractInfo.MinNotional)
-	if err != nil || size*entry < notionalMinimum {
+	if size*entry < notionalMinimum {
 		result.Reason = "below_exchange_minimum_notional"
 		return result
 	}
