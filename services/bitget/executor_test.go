@@ -17,26 +17,36 @@ import (
 )
 
 type fakeAPI struct {
-	contract        contract
-	ticker          ticker
-	account         account
-	positions       []position
-	netProfit       float64
-	pnlErr          error
-	order           map[string]string
-	orderErr        error
-	submissions     int
-	marginCalls     int
-	marginErr       error
-	isolateOnReread bool
-	leverageCall    int
-	holdSide        string
-	afterFill       bool
-	filled          []position
-	unprotectedFill bool
-	closes          int
-	closeErr        error
-	closeHoldSide   string
+	contract              contract
+	ticker                ticker
+	account               account
+	positions             []position
+	netProfit             float64
+	pnlErr                error
+	order                 map[string]string
+	orderErr              error
+	submissions           int
+	marginCalls           int
+	marginErr             error
+	isolateOnReread       bool
+	leverageCall          int
+	holdSide              string
+	afterFill             bool
+	filled                []position
+	unprotectedFill       bool
+	protectAfterReads     int
+	fillReads             int
+	fillTotal             string
+	fillHoldSide          string
+	positionsErrAfterFill error
+	tpslCalls             int
+	tpslErr               error
+	tpslHoldSide          string
+	tpslStop              string
+	tpslTake              string
+	closes                int
+	closeErr              error
+	closeHoldSide         string
 }
 
 type fakeJournal struct{ records map[string]ExecutionRecord }
@@ -67,7 +77,15 @@ func (f *fakeAPI) Account(context.Context, string) (account, error) {
 }
 func (f *fakeAPI) Positions(context.Context) ([]position, error) {
 	if f.afterFill {
-		return f.filled, nil
+		f.fillReads++
+		if f.positionsErrAfterFill != nil {
+			return nil, f.positionsErrAfterFill
+		}
+		rows := append([]position(nil), f.filled...)
+		if f.protectAfterReads > 0 && f.fillReads < f.protectAfterReads && len(rows) > 0 {
+			rows[0].StopLoss, rows[0].TakeProfit = "", ""
+		}
+		return rows, nil
 	}
 	return f.positions, nil
 }
@@ -104,9 +122,27 @@ func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (
 	if f.unprotectedFill {
 		fill.StopLoss, fill.TakeProfit = "", ""
 	}
+	if f.fillTotal != "" {
+		fill.Total = f.fillTotal
+	}
+	if f.fillHoldSide != "" {
+		fill.HoldSide = f.fillHoldSide
+	}
 	f.filled = []position{fill}
 	f.afterFill = true
 	return orderResponse{OrderID: "test-order"}, nil
+}
+
+func (f *fakeAPI) PlacePosTPSL(_ context.Context, _ string, holdSide, stopLoss, takeProfit string) error {
+	f.tpslCalls++
+	f.tpslHoldSide, f.tpslStop, f.tpslTake = holdSide, stopLoss, takeProfit
+	if f.tpslErr != nil {
+		return f.tpslErr
+	}
+	if len(f.filled) > 0 {
+		f.filled[0].StopLoss, f.filled[0].TakeProfit = stopLoss, takeProfit
+	}
+	return nil
 }
 
 func (f *fakeAPI) ClosePosition(_ context.Context, _ string, holdSide string) error {
@@ -317,21 +353,72 @@ func TestExecutorRejectsExplicitAIReject(t *testing.T) {
 	}
 }
 
-func TestExecutorClosesUnprotectedFill(t *testing.T) {
+func TestExecutorKeepsFillWhenProtectionAppearsAfterRetry(t *testing.T) {
+	f := validFakeAPI()
+	f.protectAfterReads = 3
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || f.tpslCalls != 0 {
+		t.Fatalf("result=%+v submitted=%d closes=%d tpsl=%d reads=%d", result[0], f.submissions, f.closes, f.tpslCalls, f.fillReads)
+	}
+}
+
+func TestExecutorAttachesTPSLWhenFillUnprotected(t *testing.T) {
 	f := validFakeAPI()
 	f.unprotectedFill = true
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
-	if result[0].Status != "closed_unprotected" || f.submissions != 1 || f.closes != 1 {
-		t.Fatalf("result=%+v submitted=%d closes=%d", result[0], f.submissions, f.closes)
+	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || f.tpslCalls != 1 {
+		t.Fatalf("result=%+v submitted=%d closes=%d tpsl=%d", result[0], f.submissions, f.closes, f.tpslCalls)
+	}
+	if f.tpslHoldSide != "buy" || f.tpslStop != "98.00" || f.tpslTake != "103.00" {
+		t.Fatalf("tpsl payload side=%s stop=%s take=%s", f.tpslHoldSide, f.tpslStop, f.tpslTake)
+	}
+}
+
+func TestExecutorAttachesTPSLWithHedgeHoldSide(t *testing.T) {
+	f := validFakeAPI()
+	f.account.PosMode = "hedge_mode"
+	f.unprotectedFill = true
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.tpslHoldSide != "long" || f.closes != 0 {
+		t.Fatalf("result=%+v tpslHoldSide=%s closes=%d", result[0], f.tpslHoldSide, f.closes)
+	}
+}
+
+func TestExecutorClosesUnprotectedFillWhenTPSLAttachFails(t *testing.T) {
+	f := validFakeAPI()
+	f.unprotectedFill = true
+	f.tpslErr = fmt.Errorf("tpsl rejected")
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "closed_unprotected" || f.submissions != 1 || f.tpslCalls != 1 || f.closes != 1 {
+		t.Fatalf("result=%+v submitted=%d tpsl=%d closes=%d", result[0], f.submissions, f.tpslCalls, f.closes)
 	}
 }
 
 func TestExecutorReportsCloseFailureForUnprotectedFill(t *testing.T) {
 	f := validFakeAPI()
 	f.unprotectedFill = true
+	f.tpslErr = fmt.Errorf("tpsl rejected")
 	f.closeErr = fmt.Errorf("close rejected")
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
 	if result[0].Status != "close_failed" || f.closes != 1 {
+		t.Fatalf("result=%+v closes=%d", result[0], f.closes)
+	}
+}
+
+func TestExecutorClosesMismatchedFill(t *testing.T) {
+	f := validFakeAPI()
+	f.fillHoldSide = "short"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "closed_unprotected" || f.closes != 1 || f.tpslCalls != 0 {
+		t.Fatalf("result=%+v closes=%d tpsl=%d", result[0], f.closes, f.tpslCalls)
+	}
+}
+
+func TestExecutorDoesNotCloseWhenFillVerificationUnavailable(t *testing.T) {
+	f := validFakeAPI()
+	f.positionsErrAfterFill = fmt.Errorf("positions unavailable")
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "unknown" || result[0].Reason != "fill_verification_unavailable" || f.closes != 0 {
 		t.Fatalf("result=%+v closes=%d", result[0], f.closes)
 	}
 }

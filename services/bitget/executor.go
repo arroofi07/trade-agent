@@ -214,6 +214,7 @@ type api interface {
 	SetMarginMode(context.Context, string) error
 	SetLeverage(context.Context, string, int, string) error
 	PlaceMarketOrder(context.Context, map[string]string) (orderResponse, error)
+	PlacePosTPSL(context.Context, string, string, string, string) error
 	ClosePosition(context.Context, string, string) error
 }
 
@@ -415,6 +416,14 @@ func (c *Client) PlaceMarketOrder(ctx context.Context, order map[string]string) 
 	return result, err
 }
 
+func (c *Client) PlacePosTPSL(ctx context.Context, symbol, holdSide, stopLoss, takeProfit string) error {
+	return c.request(ctx, http.MethodPost, "/api/v2/mix/order/place-pos-tpsl", map[string]string{
+		"marginCoin": "USDT", "productType": productType, "symbol": symbol, "holdSide": holdSide,
+		"stopLossTriggerPrice": stopLoss, "stopLossTriggerType": "mark_price",
+		"stopSurplusTriggerPrice": takeProfit, "stopSurplusTriggerType": "mark_price",
+	}, true, nil)
+}
+
 func (c *Client) ClosePosition(ctx context.Context, symbol, holdSide string) error {
 	body := map[string]string{"symbol": symbol, "productType": productType}
 	if holdSide != "" {
@@ -444,6 +453,7 @@ type Executor struct {
 	batchPositions int
 	batchSymbols   map[string]bool
 	fillWait       time.Duration
+	fillRetries    int
 }
 
 func NewExecutor(settings Settings, journal Journal) (*Executor, error) {
@@ -461,7 +471,7 @@ func NewExecutor(settings Settings, journal Journal) (*Executor, error) {
 }
 
 func newExecutor(api api, settings Settings, journal Journal) *Executor {
-	return &Executor{api: api, journal: journal, settings: settings, now: time.Now, fillWait: 500 * time.Millisecond}
+	return &Executor{api: api, journal: journal, settings: settings, now: time.Now, fillWait: 500 * time.Millisecond, fillRetries: 5}
 }
 
 func (e *Executor) Execute(ctx context.Context, candidates []*analysisv3.Analysis) []Execution {
@@ -737,26 +747,18 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 			}
 			return result
 		}
-		return e.settleFill(ctx, result, record, a, size, positionMode, "unknown", "order_submission_uncertain")
+		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "unknown", "order_submission_uncertain")
 	}
 	if orderResult.OrderID == "" {
-		return e.settleFill(ctx, result, record, a, size, positionMode, "unknown", "order_confirmation_missing")
+		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "unknown", "order_confirmation_missing")
 	}
 	result.OrderID = orderResult.OrderID
 	record.ExchangeOrderID = orderResult.OrderID
-	return e.settleFill(ctx, result, record, a, size, positionMode, "submitted", "")
+	return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "submitted", "")
 }
 
-func (e *Executor) settleFill(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, size float64, positionMode, status, reason string) Execution {
-	if e.fillWait > 0 {
-		timer := time.NewTimer(e.fillWait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-	pos, found, inspectErr := e.findOpenPosition(ctx, a.Instrument.Symbol)
+func (e *Executor) settleFill(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, size float64, positionMode, stopText, takeProfitText, status, reason string) Execution {
+	pos, found, inspectErr := e.waitForFill(ctx, a.Instrument.Symbol, a.Signal, size)
 	if inspectErr != nil {
 		result.Status, result.Reason = "unknown", "fill_verification_unavailable"
 		record.Status = "unknown"
@@ -774,8 +776,30 @@ func (e *Executor) settleFill(ctx context.Context, result Execution, record Exec
 		_ = e.journal.Update(ctx, record)
 		return result
 	}
-	if mismatch := fillMismatch(pos, a.Signal, size); mismatch != "" || !positionProtected(pos) {
+	if fillMismatch(pos, a.Signal, size) != "" {
 		return e.closeUnprotected(ctx, result, record, a, positionMode, pos)
+	}
+	if !positionProtected(pos) {
+		attachErr := e.attachProtection(ctx, a, positionMode, stopText, takeProfitText)
+		checked, stillOpen, rereadErr := e.waitForFill(ctx, a.Instrument.Symbol, a.Signal, size)
+		if rereadErr != nil {
+			result.Status, result.Reason = "unknown", "fill_verification_unavailable"
+			record.Status = "unknown"
+			_ = e.journal.Update(ctx, record)
+			return result
+		}
+		if stillOpen && fillMismatch(checked, a.Signal, size) != "" {
+			return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
+		}
+		if attachErr != nil && (!stillOpen || !positionProtected(checked)) {
+			if !stillOpen {
+				result.Status, result.Reason = "unknown", "fill_verification_unavailable"
+				record.Status = "unknown"
+				_ = e.journal.Update(ctx, record)
+				return result
+			}
+			return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
+		}
 	}
 	result.Status = "submitted"
 	if reason != "" && status != "submitted" {
@@ -786,6 +810,68 @@ func (e *Executor) settleFill(ctx context.Context, result Execution, record Exec
 		result.Status, result.Reason = "unknown", "order_submitted_journal_update_failed"
 	}
 	return result
+}
+
+func (e *Executor) waitForFill(ctx context.Context, symbol, signal string, size float64) (position, bool, error) {
+	retries := e.fillRetries
+	if retries < 1 {
+		retries = 1
+	}
+	var last position
+	found := false
+	var lastErr error
+	for i := 0; i < retries; i++ {
+		e.wait(ctx)
+		pos, ok, err := e.findOpenPosition(ctx, symbol)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		lastErr = nil
+		if !ok {
+			continue
+		}
+		last, found = pos, true
+		if fillMismatch(pos, signal, size) == "" && positionProtected(pos) {
+			return pos, true, nil
+		}
+	}
+	if found {
+		return last, true, nil
+	}
+	if lastErr != nil {
+		return position{}, false, lastErr
+	}
+	return position{}, false, nil
+}
+
+func (e *Executor) attachProtection(ctx context.Context, a *analysisv3.Analysis, positionMode, stopText, takeProfitText string) error {
+	return e.api.PlacePosTPSL(ctx, a.Instrument.Symbol, tpslHoldSide(positionMode, a.Signal), stopText, takeProfitText)
+}
+
+func (e *Executor) wait(ctx context.Context) {
+	if e.fillWait <= 0 {
+		return
+	}
+	timer := time.NewTimer(e.fillWait)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+	case <-timer.C:
+	}
+}
+
+func tpslHoldSide(positionMode, signal string) string {
+	if positionMode == "hedge" {
+		if signal == "SHORT" {
+			return "short"
+		}
+		return "long"
+	}
+	if signal == "SHORT" {
+		return "sell"
+	}
+	return "buy"
 }
 
 func (e *Executor) findOpenPosition(ctx context.Context, symbol string) (position, bool, error) {

@@ -199,9 +199,13 @@ no symbols, repeated positions, ATR outside the plan range, stop-loss data,
 and insufficient balance/risk limits. A scan that finished some symbols still
 executes the completed eligible candidates. Orders request isolated margin,
 cap leverage at 15x, and attach stop-loss plus the first target. After submit,
-the executor verifies fill side, size, stop-loss, and take-profit. If the
-position is open but unprotected or the fill does not match the plan, it
-closes the position immediately. It reserves an estimated 0.2% round-trip fee
+the executor retries the position read for a few seconds and verifies fill
+side, size, stop-loss, and take-profit. If the fill matches but SL/TP are not
+yet visible, it attaches position TP/SL instead of closing. It closes the
+position only when the fill side or size does not match the plan, or when
+protection still cannot be attached. A temporary position-read failure leaves
+the submitted order marked unknown and does not flash-close a valid fill. It
+reserves an estimated 0.2% round-trip fee
 in order sizing; actual fees and slippage can differ. Risk defaults are 10% of
 USDT equity per position and a 25 USDT daily loss ceiling; open risk to
 existing stop-losses counts against that ceiling. Missing PnL, position mode,
