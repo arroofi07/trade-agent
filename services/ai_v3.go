@@ -33,7 +33,7 @@ type V3Validator struct {
 }
 
 func NewV3Validator(cfg *config.Config) *V3Validator {
-	v := &V3Validator{attemptTimeout: 10 * time.Second}
+	v := &V3Validator{attemptTimeout: 25 * time.Second}
 	var gpt, claude *v3Provider
 	if cfg.OpenAIKey != "" {
 		s := NewGPTService(cfg)
@@ -42,13 +42,19 @@ func NewV3Validator(cfg *config.Config) *V3Validator {
 			if err != nil {
 				return "", err
 			}
-			if len(r.Choices) != 1 || r.Choices[0].FinishReason != openai.FinishReasonStop || r.Choices[0].Message.Refusal != "" {
+			if len(r.Choices) != 1 || r.Choices[0].Message.Refusal != "" {
 				return "", errors.New("incomplete or refused validator response")
 			}
-			return extractAssistantText(r.Choices[0].Message), nil
+			text := extractAssistantText(r.Choices[0].Message)
+			if r.Choices[0].FinishReason != openai.FinishReasonStop {
+				if _, parseErr := parseV3Verdict(text); parseErr != nil {
+					return "", errors.New("incomplete or refused validator response")
+				}
+			}
+			return text, nil
 		}}
 	}
-	if cfg.ClaudeKey != "" && cfg.AIModel != "gpt" {
+	if cfg.ClaudeKey != "" {
 		s := NewClaudeService(cfg)
 		claude = &v3Provider{name: s.model, call: func(ctx context.Context, payload string) (string, error) {
 			r, err := s.client.Messages.New(ctx, anthropic.MessageNewParams{Model: anthropic.Model(s.model), MaxTokens: 600, System: []anthropic.TextBlockParam{{Text: validatorV3Prompt}}, Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(payload))}})
@@ -83,6 +89,10 @@ func parseV3Verdict(raw string) (analysisv3.Validation, error) {
 	var result struct {
 		Verdict string `json:"verdict"`
 		Reason  string `json:"reason"`
+	}
+	raw = strings.TrimSpace(stripMarkdownJSON(raw))
+	if start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}"); start >= 0 && end > start {
+		raw = raw[start : end+1]
 	}
 	if len(raw) > 8192 {
 		return analysisv3.Validation{}, errors.New("oversized validator output")

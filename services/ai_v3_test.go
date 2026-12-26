@@ -21,6 +21,10 @@ func TestStrictV3Verdict(t *testing.T) {
 			t.Fatal(got, e)
 		}
 	}
+	got, e := parseV3Verdict("```json\n{\"verdict\":\"approve\",\"reason\":\"Fixture.\"}\n```")
+	if e != nil || got.Verdict != "approve" {
+		t.Fatal(got, e)
+	}
 }
 
 func TestV3ValidatorFallback(t *testing.T) {
@@ -56,15 +60,15 @@ func TestV3ValidatorFallback(t *testing.T) {
 	}
 }
 
-func TestV3ValidatorGPTModeDoesNotConfigureClaude(t *testing.T) {
+func TestV3ValidatorGPTModeUsesClaudeFallback(t *testing.T) {
 	v := NewV3Validator(&config.Config{
 		AIModel:     "gpt",
 		OpenAIKey:   "openai-key",
 		OpenAIModel: "gpt-test",
 		ClaudeKey:   "anthropic-key",
 	})
-	if len(v.providers) != 1 || v.providers[0].name != "gpt-test" {
-		t.Fatalf("GPT mode should configure only GPT, got providers: %+v", v.providers)
+	if len(v.providers) != 2 || v.providers[0].name != "gpt-test" {
+		t.Fatalf("GPT mode should try GPT first and keep Claude fallback, got providers: %+v", v.providers)
 	}
 }
 

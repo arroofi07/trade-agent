@@ -66,18 +66,36 @@ func scanOptions(c fiber.Ctx) (analysisv3.ScanOptions, error) {
 	return options, nil
 }
 
-func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
+func (h *AnalysisV3Handler) authorizeExecution(c fiber.Ctx) bool {
 	if h.Executor == nil || h.AutomationToken == "" {
-		return c.Status(503).JSON(fiber.Map{"error": "EXECUTION_DISABLED", "message": "Bitget futures execution is not enabled"})
+		_ = c.Status(503).JSON(fiber.Map{"error": "EXECUTION_DISABLED", "message": "Bitget futures execution is not enabled"})
+		return false
 	}
 	const prefix = "Bearer "
 	header := c.Get("Authorization")
 	if !strings.HasPrefix(header, prefix) {
-		return c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+		_ = c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+		return false
 	}
 	provided := strings.TrimPrefix(header, prefix)
 	if len(provided) != len(h.AutomationToken) || subtle.ConstantTimeCompare([]byte(provided), []byte(h.AutomationToken)) != 1 {
-		return c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+		_ = c.Status(401).JSON(fiber.Map{"error": "UNAUTHORIZED", "message": "valid bearer token required"})
+		return false
+	}
+	return true
+}
+
+func (h *AnalysisV3Handler) prepareCandidates(ctx context.Context, candidates []*analysisv3.Analysis) []*analysisv3.Analysis {
+	ready := make([]*analysisv3.Analysis, 0, len(candidates))
+	for _, candidate := range candidates {
+		ready = append(ready, h.Service.PrepareExecution(ctx, candidate))
+	}
+	return ready
+}
+
+func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
+	if !h.authorizeExecution(c) {
+		return nil
 	}
 	options, err := scanOptions(c)
 	if err != nil {
@@ -87,10 +105,25 @@ func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
 	if err != nil {
 		return v3Error(c, err)
 	}
-	if out.Partial {
+	if out.Partial && out.Scanned == 0 {
 		return c.Status(503).JSON(fiber.Map{"error": "PARTIAL_SCAN", "message": "partial scans cannot trigger execution", "scan": out})
 	}
+	candidates := h.prepareCandidates(c.Context(), out.Candidates)
 	return c.JSON(fiber.Map{
-		"scan": out, "executions": h.Executor.Execute(c.Context(), out.Candidates),
+		"scan": out, "executions": h.Executor.Execute(c.Context(), candidates),
+	})
+}
+
+func (h *AnalysisV3Handler) ExecuteSymbol(c fiber.Ctx) error {
+	if !h.authorizeExecution(c) {
+		return nil
+	}
+	a, err := h.Service.Analyze(c.Context(), c.Params("symbol"), strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1h"))))
+	if err != nil {
+		return v3Error(c, err)
+	}
+	ready := h.Service.PrepareExecution(c.Context(), a)
+	return c.JSON(fiber.Map{
+		"analysis": ready, "executions": h.Executor.Execute(c.Context(), []*analysisv3.Analysis{ready}),
 	})
 }

@@ -160,9 +160,12 @@ untuk migrasi snapshot, aktivasi, kontrak response, aturan analisis, dan penguji
 ## Bitget futures execution (opt-in)
 
 Executor Bitget mengirim order USDT perpetual melalui
-`POST /api/crypto/scan-opportunities-v3/execute`. Endpoint scan `GET` tetap
-read-only. Lindungi endpoint execution dengan token bearer rahasia dan panggil
-hanya dari scheduler tepercaya. Aktifkan hanya satu mode: demo atau live.
+`POST /api/crypto/scan-opportunities-v3/execute` atau
+`POST /api/crypto/analyze-v3/:symbol/execute`. Endpoint analisis dan scan
+`GET` tetap read-only dan tidak membuka posisi. Sinyal LONG dari
+`/analyze` atau `/analyze-v2` juga tidak dieksekusi. Lindungi endpoint
+execution dengan token bearer rahasia dan panggil hanya dari scheduler
+tepercaya. Aktifkan hanya satu mode: demo atau live.
 
 Mode demo memakai header `paptrading=1` dan kredensial
 `BITGET_DEMO_API_KEY` / `BITGET_DEMO_API_SECRET` / `BITGET_DEMO_PASSPHRASE`.
@@ -185,8 +188,8 @@ Sebelum mengaktifkan:
    atau mode posisi yang tidak terdeteksi menghentikan pembukaan trade baru.
 5. Untuk live, mulai dari risiko kecil dan verifikasi order serta SL/TP di akun
    Bitget. Executor menolak selisih harga di atas 0,5%, quote eksekusi basi,
-   pemindaian parsial, sinyal tanpa persetujuan AI, data saldo/posisi/PnL yang
-   tidak lengkap, dan order duplikat. Jika hasil submit tidak pasti, catatannya
+   scan yang tidak menyelesaikan satu simbol pun, sinyal tanpa persetujuan AI,
+   data saldo/posisi/PnL yang tidak lengkap, dan order duplikat. Jika hasil submit tidak pasti, catatannya
    tetap terkunci agar scan berikutnya tidak mengulang order otomatis.
    Perhitungan sizing menyisihkan cadangan fee round-trip estimasi 0,2%;
    fee/slippage aktual dapat berbeda.
@@ -195,6 +198,9 @@ Panggilan endpoint (token harus dikirim sebagai header, bukan query string):
 
 ```http
 POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe=gainer&universe_limit=40&top=10&min_strength=30
+Authorization: Bearer <BITGET_AUTOMATION_TOKEN>
+
+POST /api/crypto/analyze-v3/BTCUSDT/execute?timeframe=1h
 Authorization: Bearer <BITGET_AUTOMATION_TOKEN>
 ```
 

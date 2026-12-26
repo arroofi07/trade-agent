@@ -152,8 +152,8 @@ and analysis IDs; they do not generate duplicate snapshots.
 - HTTP 504: analysis deadline or propagated cancellation.
 - HTTP 200 + WAIT: usable response with failed data, direction or risk checks.
 - HTTP 200 + `persistence=failed`: analysis available but snapshot not saved.
-- Default deadline: individual analysis 45 seconds, scan 180 seconds, each AI
-  attempt 10 seconds, snapshot write 3 seconds (all bounded by their parent).
+- Default deadline: individual analysis 70 seconds, scan 300 seconds, each AI
+  attempt 25 seconds, snapshot write 3 seconds (all bounded by their parent).
 - HTTP transport timeout is 12 seconds. Retry transient transport/5xx/rate-limit
   failures up to three attempts within the request deadline. All provider waits
   honor cancellation. Instruments are cached for 10 minutes with pagination and
@@ -166,8 +166,9 @@ confidence until outcome evaluation and chronological validation are implemented
 ## Bitget execution
 
 An optional executor is available through
-`POST /api/crypto/scan-opportunities-v3/execute`. It is separate from the
-read-only `GET` scan route and requires `Authorization: Bearer
+`POST /api/crypto/scan-opportunities-v3/execute` and
+`POST /api/crypto/analyze-v3/:symbol/execute`. Read-only `GET` analysis and
+scan routes never place orders. Both execution routes require `Authorization: Bearer
 <BITGET_AUTOMATION_TOKEN>`. Enable only one mode. Demo uses
 `BITGET_TESTNET_AUTO_TRADE=true` plus demo API credentials and sends the Bitget
 demo-trading header. Live uses `BITGET_LIVE_AUTO_TRADE=true` plus
@@ -178,10 +179,12 @@ automation token of at least 32 characters. Apply
 enabling execution. Live mode must not reuse demo API keys.
 
 Analysis and execution both use Bitget USDT perpetual market data. The executor
-uses public Bitget prices for a final price-drift check. It rejects
-price drift above 0.5%, stale execution quotes or partial scans, repeated
-positions, missing AI approval, stop-loss data, and insufficient balance/risk
-limits. Orders request isolated margin, cap leverage at 15x, and attach
+uses public Bitget prices for a final price-drift check. It retries AI
+validation for directional candidates whose first validator attempt was
+unavailable. It rejects price drift above 0.5%, stale execution quotes,
+scans that completed no symbols, repeated positions, missing AI approval,
+stop-loss data, and insufficient balance/risk limits. A scan that finished
+some symbols still executes the completed AI-approved candidates. Orders request isolated margin, cap leverage at 15x, and attach
 stop-loss plus the first target. It reserves an estimated 0.2% round-trip fee
 in order sizing; actual fees and slippage can differ. Risk defaults are 10% of
 USDT equity per position and a 25 USDT daily loss ceiling; open risk to

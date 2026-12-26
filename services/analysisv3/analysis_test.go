@@ -271,6 +271,24 @@ func TestScanParityCacheAndPartial(t *testing.T) {
 	}
 }
 
+func TestPrepareExecutionRetriesUnavailableAI(t *testing.T) {
+	v := &fakeValidator{unavailable: true}
+	s := fixtureService(&fakeMarket{}, v, nil)
+	a, e := s.Analyze(context.Background(), "BTC", "1h")
+	if e != nil || a.Signal != "LONG" || a.AI.Status != "ai_unavailable" {
+		t.Fatalf("%+v %v", a, e)
+	}
+	v.unavailable = false
+	v.verdict = "approve"
+	ready := s.PrepareExecution(context.Background(), a)
+	if ready.Signal != "LONG" || ready.AI.Status != "validated" || ready.AI.Verdict != "approve" {
+		t.Fatalf("%+v", ready)
+	}
+	if a.AI.Status != "ai_unavailable" {
+		t.Fatal("prepare mutated original analysis")
+	}
+}
+
 func TestInvalidTimeframeAndCancellation(t *testing.T) {
 	s := fixtureService(&fakeMarket{}, nil, nil)
 	for _, tf := range []string{"5m", "2h", "garbage"} {

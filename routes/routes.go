@@ -85,6 +85,7 @@ func Setup(app *fiber.App, cfg *config.Config) {
 			}
 		}
 		crypto.Get("/analyze-v3/:symbol", v3.Analyze)
+		crypto.Post("/analyze-v3/:symbol/execute", v3.ExecuteSymbol)
 		crypto.Get("/scan-opportunities-v3", v3.Scan)
 		crypto.Post("/scan-opportunities-v3/execute", v3.ExecuteScan)
 	}

@@ -59,7 +59,7 @@ func (s *Service) analyzeAt(parent context.Context, symbol, tf string, asOf time
 	if _, ok := Duration(tf); !ok {
 		return nil, failure("INVALID_TIMEFRAME", "supported: 15m, 1h, 4h, 1d", 400)
 	}
-	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 70*time.Second)
 	defer cancel()
 	select {
 	case s.slots <- struct{}{}:
@@ -286,7 +286,7 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 		delete(s.cache, key)
 		s.cacheMu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
 	symbols, err := s.market.Universe(ctx, options.UniverseLimit, options.Universe)
 	if err != nil {
@@ -402,4 +402,91 @@ func (s *Service) complete(ctx context.Context, a *Analysis) (*Analysis, error) 
 		return nil, err
 	}
 	return result, nil
+}
+
+func cloneAnalysis(a *Analysis) *Analysis {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.Plan != nil {
+		plan := *a.Plan
+		cp.Plan = &plan
+	}
+	if a.Reasons != nil {
+		cp.Reasons = append([]string{}, a.Reasons...)
+	}
+	if a.Supporting != nil {
+		cp.Supporting = append([]string{}, a.Supporting...)
+	}
+	if a.Opposing != nil {
+		cp.Opposing = append([]string{}, a.Opposing...)
+	}
+	return &cp
+}
+
+func executableSignal(a *Analysis) bool {
+	return a != nil && (a.Signal == "LONG" || a.Signal == "SHORT") && a.Plan != nil
+}
+
+func approved(a *Analysis) bool {
+	return executableSignal(a) && a.AI.Status == "validated" && a.AI.Verdict == "approve"
+}
+
+// PrepareExecution retries AI approval for a directional candidate and refreshes
+// the live quote so a previously unavailable validator can still become executable.
+func (s *Service) PrepareExecution(ctx context.Context, a *Analysis) *Analysis {
+	out := cloneAnalysis(a)
+	if !executableSignal(out) || approved(out) || s.validator == nil {
+		return out
+	}
+	out.AI = s.validator.Validate(ctx, out)
+	if out.AI.Status == "validated" {
+		switch out.AI.Verdict {
+		case "approve":
+		case "reject", "insufficient_data":
+			out.wait("ai_" + out.AI.Verdict)
+			return out
+		default:
+			out.AI = Validation{Status: "ai_unavailable"}
+		}
+	} else {
+		out.AI = Validation{Status: "ai_unavailable"}
+	}
+	if out.AI.Status == "ai_unavailable" && !containsReason(out.Reasons, "ai_unavailable") {
+		out.Reasons = append(out.Reasons, "ai_unavailable")
+	}
+	if !executableSignal(out) {
+		return out
+	}
+	ticker, err := s.market.Ticker(ctx, out.Instrument.Symbol)
+	if err != nil || ticker.Symbol != out.Instrument.Symbol {
+		out.wait("stale_ticker")
+		return out
+	}
+	out.Ticker = ticker
+	age := s.now().Sub(out.Ticker.AsOf)
+	if out.Ticker.AsOf.IsZero() || age > 30*time.Second || age < -5*time.Second {
+		out.wait("stale_ticker")
+		return out
+	}
+	for _, field := range append(append([]string{}, ticker.Missing...), ticker.Invalid...) {
+		if field == "last" || field == "bid" || field == "ask" || field == "volume" {
+			out.wait("invalid_ticker_" + field)
+			return out
+		}
+	}
+	if !s.now().Before(out.AsOf.Truncate(15 * time.Minute).Add(15 * time.Minute)) {
+		out.wait("snapshot_expired")
+	}
+	return out
+}
+
+func containsReason(reasons []string, want string) bool {
+	for _, reason := range reasons {
+		if reason == want {
+			return true
+		}
+	}
+	return false
 }

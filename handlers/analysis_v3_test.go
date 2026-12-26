@@ -138,3 +138,68 @@ func TestExecuteScanRejectsPartialScan(t *testing.T) {
 		t.Fatalf("status=%d executor_calls=%d", res.StatusCode, executor.calls)
 	}
 }
+
+type mixedPartialMarket struct{ handlerMarket }
+
+func (mixedPartialMarket) Universe(context.Context, int, string) ([]string, error) {
+	return []string{"BTCUSDT", "ETHUSDT"}, nil
+}
+func (m mixedPartialMarket) Instrument(ctx context.Context, symbol string) (analysisv3.Instrument, error) {
+	inst, err := m.handlerMarket.Instrument(ctx, symbol)
+	if err != nil {
+		return inst, err
+	}
+	if symbol == "ETHUSDT" || symbol == "ETH" {
+		return analysisv3.Instrument{}, errors.New("market unavailable")
+	}
+	return inst, nil
+}
+
+func TestExecuteScanRunsCompletedCandidatesWhenPartial(t *testing.T) {
+	executor := &handlerExecutor{}
+	app := fiber.New()
+	h := &AnalysisV3Handler{
+		Service: analysisv3.New(mixedPartialMarket{}, nil, nil), Executor: executor,
+		AutomationToken: "0123456789abcdef0123456789abcdef",
+	}
+	app.Post("/scan/execute", h.ExecuteScan)
+	req := httptest.NewRequest("POST", "/scan/execute", nil)
+	req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	res, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || executor.calls != 1 {
+		t.Fatalf("status=%d executor_calls=%d", res.StatusCode, executor.calls)
+	}
+}
+
+func TestExecuteSymbolRequiresBearerAndRunsAnalysis(t *testing.T) {
+	executor := &handlerExecutor{}
+	app := fiber.New()
+	h := &AnalysisV3Handler{
+		Service: analysisv3.New(handlerMarket{}, nil, nil), Executor: executor,
+		AutomationToken: "0123456789abcdef0123456789abcdef",
+	}
+	app.Post("/analyze/:symbol/execute", h.ExecuteSymbol)
+	req := httptest.NewRequest("POST", "/analyze/BTC/execute", nil)
+	res, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 401 || executor.calls != 0 {
+		t.Fatalf("unauthenticated status=%d calls=%d", res.StatusCode, executor.calls)
+	}
+	req = httptest.NewRequest("POST", "/analyze/BTC/execute", nil)
+	req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	res, err = app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || executor.calls != 1 {
+		t.Fatalf("status=%d executor_calls=%d", res.StatusCode, executor.calls)
+	}
+}
