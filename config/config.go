@@ -14,9 +14,13 @@ import (
 type Config struct {
 	AnalysisV3Enabled      bool
 	BitgetTestnetAutoTrade bool
+	BitgetLiveAutoTrade    bool
 	BitgetAPIKey           string
 	BitgetAPISecret        string
 	BitgetPassphrase       string
+	BitgetLiveAPIKey       string
+	BitgetLiveAPISecret    string
+	BitgetLivePassphrase   string
 	BitgetAutomationToken  string
 	BitgetRiskPercent      float64
 	BitgetDailyLossLimit   float64
@@ -43,9 +47,13 @@ func Load() *Config {
 	cfg := &Config{
 		AnalysisV3Enabled:      getEnv("ANALYSIS_V3_ENABLED", "false") == "true",
 		BitgetTestnetAutoTrade: getEnv("BITGET_TESTNET_AUTO_TRADE", "false") == "true",
+		BitgetLiveAutoTrade:    getEnv("BITGET_LIVE_AUTO_TRADE", "false") == "true",
 		BitgetAPIKey:           getEnv("BITGET_DEMO_API_KEY", ""),
 		BitgetAPISecret:        getEnv("BITGET_DEMO_API_SECRET", ""),
 		BitgetPassphrase:       getEnv("BITGET_DEMO_PASSPHRASE", ""),
+		BitgetLiveAPIKey:       getEnv("BITGET_API_KEY", ""),
+		BitgetLiveAPISecret:    getEnv("BITGET_API_SECRET", ""),
+		BitgetLivePassphrase:   getEnv("BITGET_PASSPHRASE", ""),
 		BitgetAutomationToken:  getEnv("BITGET_AUTOMATION_TOKEN", ""),
 		Port:                   getEnv("PORT", "3000"),
 		OpenAIKey:              getEnv("OPENAI_API_KEY", ""),
@@ -91,16 +99,33 @@ func Load() *Config {
 	if cfg.DatabaseURL == "" {
 		log.Fatal("❌ DATABASE_URL wajib diisi!")
 	}
-	if cfg.BitgetTestnetAutoTrade {
+	if cfg.BitgetTestnetAutoTrade && cfg.BitgetLiveAutoTrade {
+		log.Fatal("enable either BITGET_TESTNET_AUTO_TRADE or BITGET_LIVE_AUTO_TRADE, not both")
+	}
+	if cfg.BitgetTestnetAutoTrade || cfg.BitgetLiveAutoTrade {
 		if !cfg.AnalysisV3Enabled {
-			log.Fatal("BITGET_TESTNET_AUTO_TRADE requires ANALYSIS_V3_ENABLED=true")
+			log.Fatal("Bitget execution requires ANALYSIS_V3_ENABLED=true")
 		}
-		if cfg.BitgetAPIKey == "" || cfg.BitgetAPISecret == "" || cfg.BitgetPassphrase == "" || cfg.BitgetAutomationToken == "" {
-			log.Fatal("Bitget testnet execution requires demo API credentials and BITGET_AUTOMATION_TOKEN")
+		if cfg.BitgetAutomationToken == "" {
+			log.Fatal("Bitget execution requires BITGET_AUTOMATION_TOKEN")
 		}
 		if len(cfg.BitgetAutomationToken) < 32 {
 			log.Fatal("BITGET_AUTOMATION_TOKEN must be at least 32 characters")
 		}
+	}
+	if cfg.BitgetTestnetAutoTrade {
+		if cfg.BitgetAPIKey == "" || cfg.BitgetAPISecret == "" || cfg.BitgetPassphrase == "" {
+			log.Fatal("Bitget demo execution requires BITGET_DEMO_API_KEY, BITGET_DEMO_API_SECRET, and BITGET_DEMO_PASSPHRASE")
+		}
+	}
+	if cfg.BitgetLiveAutoTrade {
+		if cfg.BitgetLiveAPIKey == "" || cfg.BitgetLiveAPISecret == "" || cfg.BitgetLivePassphrase == "" {
+			log.Fatal("Bitget live execution requires BITGET_API_KEY, BITGET_API_SECRET, and BITGET_PASSPHRASE")
+		}
+		if cfg.BitgetAPIKey != "" && cfg.BitgetLiveAPIKey == cfg.BitgetAPIKey {
+			log.Fatal("Bitget live execution cannot reuse BITGET_DEMO_API_KEY")
+		}
+		log.Println("Bitget LIVE futures execution is enabled; orders will use real funds")
 	}
 
 	return cfg

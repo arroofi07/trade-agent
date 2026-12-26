@@ -68,7 +68,7 @@ func scanOptions(c fiber.Ctx) (analysisv3.ScanOptions, error) {
 
 func (h *AnalysisV3Handler) ExecuteScan(c fiber.Ctx) error {
 	if h.Executor == nil || h.AutomationToken == "" {
-		return c.Status(503).JSON(fiber.Map{"error": "EXECUTION_DISABLED", "message": "Bitget testnet execution is not enabled"})
+		return c.Status(503).JSON(fiber.Map{"error": "EXECUTION_DISABLED", "message": "Bitget futures execution is not enabled"})
 	}
 	const prefix = "Bearer "
 	header := c.Get("Authorization")

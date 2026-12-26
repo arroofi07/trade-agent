@@ -65,15 +65,20 @@ func Setup(app *fiber.App, cfg *config.Config) {
 	crypto := api.Group("/crypto")
 	if cfg.AnalysisV3Enabled {
 		v3 := &handlers.AnalysisV3Handler{Service: analysisv3.New(analysisv3.NewBitget(), services.NewV3Validator(cfg), database.V3Store{DB: database.DB})}
-		if cfg.BitgetTestnetAutoTrade {
+		if cfg.BitgetTestnetAutoTrade || cfg.BitgetLiveAutoTrade {
 			settings := bitget.Settings{
-				APIKey: cfg.BitgetAPIKey, APISecret: cfg.BitgetAPISecret, Passphrase: cfg.BitgetPassphrase,
 				RiskPercent: cfg.BitgetRiskPercent, DailyLossLimit: cfg.BitgetDailyLossLimit,
 				MaxLeverage: cfg.BitgetMaxLeverage, MaxOpenPositions: cfg.BitgetMaxPositions,
+				Live: cfg.BitgetLiveAutoTrade,
+			}
+			if cfg.BitgetLiveAutoTrade {
+				settings.APIKey, settings.APISecret, settings.Passphrase = cfg.BitgetLiveAPIKey, cfg.BitgetLiveAPISecret, cfg.BitgetLivePassphrase
+			} else {
+				settings.APIKey, settings.APISecret, settings.Passphrase = cfg.BitgetAPIKey, cfg.BitgetAPISecret, cfg.BitgetPassphrase
 			}
 			executor, err := bitget.NewExecutor(settings, database.BitgetJournal{DB: database.DB})
 			if err != nil {
-				log.Printf("Bitget testnet execution disabled: %v", err)
+				log.Printf("Bitget execution disabled: %v", err)
 			} else {
 				v3.Executor = executor
 				v3.AutomationToken = cfg.BitgetAutomationToken

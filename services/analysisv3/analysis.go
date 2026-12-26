@@ -231,9 +231,24 @@ func (s *Service) finish(ctx context.Context, a *Analysis) *Analysis {
 		}
 	}
 	if a.Signal != "WAIT" {
-		if s.now().Sub(a.Ticker.AsOf) > 30*time.Second {
+		ticker, err := s.market.Ticker(ctx, a.Instrument.Symbol)
+		if err != nil || ticker.Symbol != a.Instrument.Symbol {
 			a.wait("stale_ticker")
-		} else if !s.now().Before(a.AsOf.Truncate(15 * time.Minute).Add(15 * time.Minute)) {
+		} else {
+			a.Ticker = ticker
+			age := s.now().Sub(a.Ticker.AsOf)
+			if a.Ticker.AsOf.IsZero() || age > 30*time.Second || age < -5*time.Second {
+				a.wait("stale_ticker")
+			} else {
+				for _, field := range append(append([]string{}, ticker.Missing...), ticker.Invalid...) {
+					if field == "last" || field == "bid" || field == "ask" || field == "volume" {
+						a.wait("invalid_ticker_" + field)
+						break
+					}
+				}
+			}
+		}
+		if a.Signal != "WAIT" && !s.now().Before(a.AsOf.Truncate(15*time.Minute).Add(15*time.Minute)) {
 			a.wait("snapshot_expired")
 		}
 	}

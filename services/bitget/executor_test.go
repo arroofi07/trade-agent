@@ -17,17 +17,20 @@ import (
 )
 
 type fakeAPI struct {
-	contract     contract
-	ticker       ticker
-	account      account
-	positions    []position
-	netProfit    float64
-	pnlErr       error
-	order        map[string]string
-	submissions  int
-	marginCalls  int
-	leverageCall int
-	holdSide     string
+	contract        contract
+	ticker          ticker
+	account         account
+	positions       []position
+	netProfit       float64
+	pnlErr          error
+	order           map[string]string
+	orderErr        error
+	submissions     int
+	marginCalls     int
+	marginErr       error
+	isolateOnReread bool
+	leverageCall    int
+	holdSide        string
 }
 
 type fakeJournal struct{ records map[string]ExecutionRecord }
@@ -49,12 +52,25 @@ func (j *fakeJournal) Update(_ context.Context, record ExecutionRecord) error {
 
 func (f *fakeAPI) Contract(context.Context, string) (contract, error) { return f.contract, nil }
 func (f *fakeAPI) Ticker(context.Context, string) (ticker, error)     { return f.ticker, nil }
-func (f *fakeAPI) Account(context.Context, string) (account, error)   { return f.account, nil }
-func (f *fakeAPI) Positions(context.Context) ([]position, error)      { return f.positions, nil }
+func (f *fakeAPI) Account(context.Context, string) (account, error) {
+	acc := f.account
+	if f.isolateOnReread && f.marginCalls > 0 {
+		acc.MarginMode = "isolated"
+	}
+	return acc, nil
+}
+func (f *fakeAPI) Positions(context.Context) ([]position, error) { return f.positions, nil }
 func (f *fakeAPI) TodayNetProfit(context.Context, time.Time) (float64, error) {
 	return f.netProfit, f.pnlErr
 }
-func (f *fakeAPI) SetMarginMode(context.Context, string) error { f.marginCalls++; return nil }
+func (f *fakeAPI) SetMarginMode(context.Context, string) error {
+	f.marginCalls++
+	if f.marginErr != nil {
+		return f.marginErr
+	}
+	f.account.MarginMode = "isolated"
+	return nil
+}
 func (f *fakeAPI) SetLeverage(_ context.Context, _ string, leverage int, holdSide string) error {
 	f.leverageCall = leverage
 	f.holdSide = holdSide
@@ -63,6 +79,9 @@ func (f *fakeAPI) SetLeverage(_ context.Context, _ string, leverage int, holdSid
 func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (orderResponse, error) {
 	f.submissions++
 	f.order = order
+	if f.orderErr != nil {
+		return orderResponse{}, f.orderErr
+	}
 	return orderResponse{OrderID: "test-order"}, nil
 }
 
@@ -96,7 +115,10 @@ func validFakeAPI() *fakeAPI {
 			Symbol: "BTCUSDT", Last: "100", Bid: "99.99", Ask: "100.01",
 			Timestamp: strconv.FormatInt(quoteTime.UnixMilli(), 10),
 		},
-		account: account{Equity: "1000", Available: "1000", HoldMode: "single_hold"},
+		account: account{
+			Equity: "1000", Available: "1000", IsolatedMaxAvailable: "1000",
+			PosMode: "one_way_mode", MarginMode: "crossed",
+		},
 	}
 }
 
@@ -132,7 +154,7 @@ func TestExecutorFailsClosedForDailyLossAndUnprotectedPosition(t *testing.T) {
 	}{
 		{"daily limit", func(f *fakeAPI) { f.netProfit = -25 }, "daily_loss_limit_reached"},
 		{"history unavailable", func(f *fakeAPI) { f.pnlErr = fmt.Errorf("unavailable") }, "daily_pnl_unavailable"},
-		{"unknown position mode", func(f *fakeAPI) { f.account.HoldMode = "" }, "unsupported_or_unknown_position_mode"},
+		{"unknown position mode", func(f *fakeAPI) { f.account.PosMode, f.account.HoldMode = "", "" }, "unsupported_or_unknown_position_mode"},
 		{"open position without stop", func(f *fakeAPI) {
 			f.positions = []position{{Symbol: "ETHUSDT", Total: "1", OpenPrice: "100", StopLoss: ""}}
 		}, "open_position_missing_stop_loss"},
@@ -151,10 +173,74 @@ func TestExecutorFailsClosedForDailyLossAndUnprotectedPosition(t *testing.T) {
 
 func TestExecutorUsesOpenTradeSideForHedgeMode(t *testing.T) {
 	f := validFakeAPI()
-	f.account.HoldMode = "double_hold"
+	f.account.PosMode = "hedge_mode"
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
 	if result[0].Status != "submitted" || f.order["tradeSide"] != "open" || f.holdSide != "long" {
 		t.Fatalf("hedge-mode order: result=%+v order=%+v", result[0], f.order)
+	}
+}
+
+func TestExecutorSkipsMarginModeWhenAlreadyIsolated(t *testing.T) {
+	f := validFakeAPI()
+	f.account.MarginMode = "isolated"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.marginCalls != 0 {
+		t.Fatalf("already isolated: result=%+v marginCalls=%d", result[0], f.marginCalls)
+	}
+}
+
+func TestExecutorContinuesWhenMarginModeAlreadyIsolatedAfterFailedSetup(t *testing.T) {
+	f := validFakeAPI()
+	f.marginErr = fmt.Errorf("already isolated")
+	f.isolateOnReread = true
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.marginCalls != 1 || f.submissions != 1 {
+		t.Fatalf("isolated reread: result=%+v marginCalls=%d submitted=%d", result[0], f.marginCalls, f.submissions)
+	}
+}
+
+func TestExecutorUsesIsolatedMaxAvailableWhenAccountAvailableIsUnusable(t *testing.T) {
+	f := validFakeAPI()
+	f.account.Available = "-10"
+	f.account.IsolatedMaxAvailable = "1000"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.submissions != 1 {
+		t.Fatalf("isolated available: result=%+v submitted=%d", result[0], f.submissions)
+	}
+}
+
+func TestExecutorAcceptsStaleAnalysisQuoteWhenLiveTickerIsFresh(t *testing.T) {
+	f := validFakeAPI()
+	a := validAnalysis()
+	a.Ticker.AsOf = time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC)
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{a})
+	if result[0].Status != "submitted" || f.submissions != 1 {
+		t.Fatalf("stale analysis quote blocked live execution: %+v", result[0])
+	}
+}
+
+func TestExecutorRejectsDefiniteBitgetOrderErrors(t *testing.T) {
+	f := validFakeAPI()
+	f.orderErr = &exchangeError{HTTPStatus: 400, Code: "43006", Msg: "less than minimum"}
+	journal := &fakeJournal{}
+	e := newExecutor(f, Settings{RiskPercent: 10, DailyLossLimit: 25, MaxLeverage: 15, MaxOpenPositions: 2}, journal)
+	e.now = func() time.Time { return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC) }
+	result := e.Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "rejected" || !strings.Contains(result[0].Reason, "43006") || f.submissions != 1 {
+		t.Fatalf("definite rejection: %+v submitted=%d", result[0], f.submissions)
+	}
+	if journal.records[result[0].ClientOID].Status != "rejected" {
+		t.Fatalf("journal status=%+v", journal.records[result[0].ClientOID])
+	}
+}
+
+func TestExecutorFallsBackToHoldModeWhenPosModeMissing(t *testing.T) {
+	f := validFakeAPI()
+	f.account.PosMode = ""
+	f.account.HoldMode = "single_hold"
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "submitted" || f.order["tradeSide"] != "" {
+		t.Fatalf("holdMode fallback: result=%+v order=%+v", result[0], f.order)
 	}
 }
 
@@ -210,6 +296,41 @@ func TestClientSignsDemoOrderAndUsesDemoHeader(t *testing.T) {
 	}
 }
 
+func TestClientLiveOrderOmitsDemoHeader(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	client := NewClient(Settings{APIKey: "key", APISecret: "secret", Passphrase: "pass", Live: true})
+	client.setHTTP(&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Header.Get("paptrading") != "" {
+			t.Errorf("live order sent demo header: %v", request.Header)
+		}
+		if request.Header.Get("ACCESS-KEY") != "key" || request.Header.Get("ACCESS-PASSPHRASE") != "pass" {
+			t.Errorf("missing Bitget live auth headers: %v", request.Header)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"code":"00000","data":{"orderId":"live-order"}}`)),
+		}, nil
+	})}, "https://live.test", func() time.Time { return now })
+	order, err := client.PlaceMarketOrder(context.Background(), map[string]string{"symbol": "BTCUSDT", "size": "0.1"})
+	if err != nil || order.OrderID != "live-order" {
+		t.Fatalf("order=%+v err=%v", order, err)
+	}
+}
+
+func TestClientParsesBitgetHTTPErrorBody(t *testing.T) {
+	client := NewClient(Settings{APIKey: "key", APISecret: "secret", Passphrase: "pass"})
+	client.setHTTP(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"code":"43006","msg":"less than minimum"}`)),
+		}, nil
+	})}, "https://demo.test", time.Now)
+	_, err := client.PlaceMarketOrder(context.Background(), map[string]string{"symbol": "BTCUSDT", "size": "0.1"})
+	if err == nil || !definiteExchangeRejection(err) || !strings.Contains(err.Error(), "43006") {
+		t.Fatalf("http error=%v", err)
+	}
+}
+
 func TestTodayNetProfitFailsClosedOnMalformedHistory(t *testing.T) {
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -224,6 +345,13 @@ func TestTodayNetProfitFailsClosedOnMalformedHistory(t *testing.T) {
 			data: fmt.Sprintf(`{"list":[{"netProfit":"-10","cTime":"%d"},{"netProfit":"7","cTime":"%d"}]}`,
 				now.Add(-time.Hour).UnixMilli(), start.Add(-time.Second).UnixMilli()),
 			want: -10,
+		},
+		{
+			name: "uses live ctime and utime fields",
+			data: fmt.Sprintf(`{"list":[{"netProfit":"-4","ctime":"%d","utime":"%d"},{"netProfit":"9","ctime":"%d","utime":"%d"}]}`,
+				start.Add(-2*time.Hour).UnixMilli(), now.Add(-time.Hour).UnixMilli(),
+				start.Add(-time.Hour).UnixMilli(), start.Add(-time.Second).UnixMilli()),
+			want: -4,
 		},
 		{name: "missing list", data: `{}`, err: true},
 	}

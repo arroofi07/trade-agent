@@ -157,34 +157,39 @@ Implementasi Bitget USDT perpetual tersedia melalui API v3 yang terpisah dari
 v1/v2. Default `ANALYSIS_V3_ENABLED=false`. Lihat [panduan API v3](API_V3.md)
 untuk migrasi snapshot, aktivasi, kontrak response, aturan analisis, dan pengujian.
 
-## Bitget demo futures execution (opt-in)
+## Bitget futures execution (opt-in)
 
-Executor Bitget hanya mengirim order ke demo trading (`paptrading=1`); tidak ada
-mode live. Sinyal dianalisis dari data market Bitget, lalu order demo Bitget hanya boleh
-dikirim melalui endpoint `POST /api/crypto/scan-opportunities-v3/execute`.
-Endpoint scan `GET` tetap read-only. Lindungi endpoint execution dengan token
-bearer rahasia dan panggil hanya dari scheduler tepercaya.
+Executor Bitget mengirim order USDT perpetual melalui
+`POST /api/crypto/scan-opportunities-v3/execute`. Endpoint scan `GET` tetap
+read-only. Lindungi endpoint execution dengan token bearer rahasia dan panggil
+hanya dari scheduler tepercaya. Aktifkan hanya satu mode: demo atau live.
+
+Mode demo memakai header `paptrading=1` dan kredensial
+`BITGET_DEMO_API_KEY` / `BITGET_DEMO_API_SECRET` / `BITGET_DEMO_PASSPHRASE`.
+Mode live memakai dana asli, kredensial `BITGET_API_KEY` / `BITGET_API_SECRET` /
+`BITGET_PASSPHRASE`, dan tidak mengirim header demo. Jangan memakai ulang API
+key demo untuk live.
 
 Sebelum mengaktifkan:
 
 1. Jalankan `go run . db-migrate` agar tabel `bitget_executions` tersedia.
-2. Buat **API key demo Bitget** (bukan API key live); beri izin futures orders
-   serta posisi/leverage, tanpa izin penarikan.
-3. Isi `BITGET_DEMO_API_KEY`, `BITGET_DEMO_API_SECRET`,
-   `BITGET_DEMO_PASSPHRASE`, serta `BITGET_AUTOMATION_TOKEN` (acak, minimal
-   32 karakter) di secret environment server. Jangan commit kredensial.
-4. Set `ANALYSIS_V3_ENABLED=true` dan `BITGET_TESTNET_AUTO_TRADE=true`.
+2. Buat API key Bitget dengan izin futures orders serta posisi/leverage, tanpa
+   izin penarikan. Untuk demo, buat key di mode demo.
+3. Isi kredensial mode yang dipilih serta `BITGET_AUTOMATION_TOKEN` (acak,
+   minimal 32 karakter) di secret environment server. Jangan commit kredensial.
+4. Set `ANALYSIS_V3_ENABLED=true`, lalu salah satu:
+   `BITGET_TESTNET_AUTO_TRADE=true` atau `BITGET_LIVE_AUTO_TRADE=true`.
    Batas awal: 10% ekuitas USDT per posisi, rugi harian 25 USDT, leverage isolated
    maksimum 15x, dan maksimum dua posisi. Batas risiko harian juga menghitung
    risiko posisi terbuka sampai stop-loss; posisi terbuka tanpa stop-loss
    atau mode posisi yang tidak terdeteksi menghentikan pembukaan trade baru.
-5. Mulai dari ukuran/risiko kecil di demo dan verifikasi hasil order serta SL/TP
-   di akun demo. Executor menolak sinyal basi, selisih harga di atas 0,5%,
+5. Untuk live, mulai dari risiko kecil dan verifikasi order serta SL/TP di akun
+   Bitget. Executor menolak selisih harga di atas 0,5%, quote eksekusi basi,
    pemindaian parsial, sinyal tanpa persetujuan AI, data saldo/posisi/PnL yang
-   tidak lengkap, dan order
-   duplikat. Jika hasil submit tidak pasti, catatannya tetap terkunci agar scan
-   berikutnya tidak mengulang order otomatis. Perhitungan sizing menyisihkan
-   cadangan fee round-trip estimasi 0,2%; fee/slippage aktual dapat berbeda.
+   tidak lengkap, dan order duplikat. Jika hasil submit tidak pasti, catatannya
+   tetap terkunci agar scan berikutnya tidak mengulang order otomatis.
+   Perhitungan sizing menyisihkan cadangan fee round-trip estimasi 0,2%;
+   fee/slippage aktual dapat berbeda.
 
 Panggilan endpoint (token harus dikirim sebagai header, bukan query string):
 
@@ -192,10 +197,6 @@ Panggilan endpoint (token harus dikirim sebagai header, bukan query string):
 POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe_limit=20&top=5&min_strength=30
 Authorization: Bearer <BITGET_AUTOMATION_TOKEN>
 ```
-
-Executor ini belum diverifikasi terhadap akun demo live dari lingkungan
-pengembangan. Jangan pindahkan kredensial live atau mengaktifkan trading dengan
-dana nyata.
 
 ## Deployment Dokploy
 

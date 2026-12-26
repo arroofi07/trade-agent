@@ -18,6 +18,11 @@ type blockingMarket struct {
 }
 
 func (m *blockingMarket) Ticker(ctx context.Context, symbol string) (Ticker, error) {
+	select {
+	case <-m.release:
+		return m.fakeMarket.Ticker(ctx, symbol)
+	default:
+	}
 	n := m.active.Add(1)
 	defer m.active.Add(-1)
 	for {
@@ -88,6 +93,41 @@ func TestQuoteExpirationAfterAI(t *testing.T) {
 	}
 	if a.Signal != "WAIT" || a.Plan != nil || !contains(a.Reasons, "stale_ticker") {
 		t.Fatalf("expired quote %+v", a)
+	}
+}
+
+type refreshingMarket struct {
+	*fakeMarket
+	now func() time.Time
+}
+
+func (m *refreshingMarket) Ticker(ctx context.Context, symbol string) (Ticker, error) {
+	ticker, err := m.fakeMarket.Ticker(ctx, symbol)
+	if err != nil {
+		return ticker, err
+	}
+	ticker.AsOf = m.now()
+	return ticker, nil
+}
+
+func TestQuoteRefreshAfterAIKeepsTradeCandidate(t *testing.T) {
+	clock := fixtureTime
+	market := &refreshingMarket{fakeMarket: &fakeMarket{}, now: func() time.Time { return clock }}
+	v := validatorFunc(func(context.Context, *Analysis) Validation {
+		clock = clock.Add(31 * time.Second)
+		return Validation{Status: "validated", Verdict: "approve"}
+	})
+	s := New(market, v, nil)
+	s.now = func() time.Time { return clock }
+	a, e := s.Analyze(context.Background(), "BTC", "1h")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if a.Signal != "LONG" || a.Plan == nil || contains(a.Reasons, "stale_ticker") {
+		t.Fatalf("refreshed quote %+v", a)
+	}
+	if !a.Ticker.AsOf.Equal(clock) {
+		t.Fatalf("ticker was not refreshed: %+v", a.Ticker)
 	}
 }
 

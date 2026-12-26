@@ -35,6 +35,7 @@ type Settings struct {
 	DailyLossLimit   float64
 	MaxLeverage      int
 	MaxOpenPositions int
+	Live             bool
 }
 
 type Execution struct {
@@ -80,10 +81,12 @@ type ticker struct {
 }
 
 type account struct {
-	Equity    string `json:"accountEquity"`
-	Available string `json:"available"`
-	HoldMode  string `json:"holdMode"`
-	PosMode   string `json:"posMode"`
+	Equity               string `json:"accountEquity"`
+	Available            string `json:"available"`
+	IsolatedMaxAvailable string `json:"isolatedMaxAvailable"`
+	HoldMode             string `json:"holdMode"`
+	PosMode              string `json:"posMode"`
+	MarginMode           string `json:"marginMode"`
 }
 
 type position struct {
@@ -96,7 +99,69 @@ type position struct {
 
 type closedPosition struct {
 	NetProfit string `json:"netProfit"`
-	CTime     string `json:"cTime"`
+	CTime     string `json:"-"`
+	UTime     string `json:"-"`
+}
+
+func (row *closedPosition) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		NetProfit string `json:"netProfit"`
+		CTime     string `json:"cTime"`
+		Ctime     string `json:"ctime"`
+		UTime     string `json:"uTime"`
+		Utime     string `json:"utime"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	row.NetProfit = raw.NetProfit
+	row.CTime = firstNonEmpty(raw.CTime, raw.Ctime)
+	row.UTime = firstNonEmpty(raw.UTime, raw.Utime)
+	return nil
+}
+
+func (row closedPosition) closeTime() string {
+	return firstNonEmpty(row.UTime, row.CTime)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+type exchangeError struct {
+	HTTPStatus int
+	Code       string
+	Msg        string
+}
+
+func (e *exchangeError) Error() string {
+	if e.Code != "" {
+		msg := e.Msg
+		if msg == "" {
+			msg = "exchange rejected request"
+		}
+		return fmt.Sprintf("Bitget error %s: %s", e.Code, msg)
+	}
+	if e.HTTPStatus > 0 {
+		return fmt.Sprintf("Bitget HTTP %d", e.HTTPStatus)
+	}
+	return "Bitget exchange rejected request"
+}
+
+func definiteExchangeRejection(err error) bool {
+	var rejected *exchangeError
+	if !errors.As(err, &rejected) {
+		return false
+	}
+	if rejected.HTTPStatus >= 500 {
+		return false
+	}
+	return rejected.Code != "" || (rejected.HTTPStatus >= 400 && rejected.HTTPStatus < 500)
 }
 
 type closedPositionRows []closedPosition
@@ -148,6 +213,7 @@ type Client struct {
 	key        string
 	secret     string
 	passphrase string
+	live       bool
 	now        func() time.Time
 }
 
@@ -158,6 +224,7 @@ func NewClient(settings Settings) *Client {
 		key:        settings.APIKey,
 		secret:     settings.APISecret,
 		passphrase: settings.Passphrase,
+		live:       settings.Live,
 		now:        time.Now,
 	}
 }
@@ -186,14 +253,16 @@ func (c *Client) request(ctx context.Context, method, path string, payload any, 
 	}
 	if private {
 		if c.key == "" || c.secret == "" || c.passphrase == "" {
-			return errors.New("Bitget demo credentials are not configured")
+			return errors.New("Bitget credentials are not configured")
 		}
 		timestamp := strconv.FormatInt(c.now().UnixMilli(), 10)
 		req.Header.Set("ACCESS-KEY", c.key)
 		req.Header.Set("ACCESS-SIGN", sign(c.secret, timestamp, method, path, body))
 		req.Header.Set("ACCESS-TIMESTAMP", timestamp)
 		req.Header.Set("ACCESS-PASSPHRASE", c.passphrase)
-		req.Header.Set("paptrading", "1")
+		if !c.live {
+			req.Header.Set("paptrading", "1")
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -207,22 +276,23 @@ func (c *Client) request(ctx context.Context, method, path string, payload any, 
 	if len(data) > 2*1024*1024 {
 		return errors.New("Bitget response too large")
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Bitget HTTP %d", resp.StatusCode)
-	}
 	var envelope struct {
 		Code string          `json:"code"`
 		Msg  string          `json:"msg"`
 		Data json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	parsed := json.Unmarshal(data, &envelope) == nil
+	if resp.StatusCode != http.StatusOK {
+		if parsed && (envelope.Code != "" || envelope.Msg != "") {
+			return &exchangeError{HTTPStatus: resp.StatusCode, Code: envelope.Code, Msg: envelope.Msg}
+		}
+		return fmt.Errorf("Bitget HTTP %d", resp.StatusCode)
+	}
+	if !parsed {
 		return errors.New("invalid Bitget response")
 	}
 	if envelope.Code != "00000" {
-		if envelope.Msg == "" {
-			envelope.Msg = "exchange rejected request"
-		}
-		return fmt.Errorf("Bitget error %s: %s", envelope.Code, envelope.Msg)
+		return &exchangeError{HTTPStatus: resp.StatusCode, Code: envelope.Code, Msg: envelope.Msg}
 	}
 	if target == nil {
 		return nil
@@ -293,10 +363,11 @@ func (c *Client) TodayNetProfit(ctx context.Context, start time.Time) (float64, 
 	}
 	var total float64
 	for _, row := range rows {
-		if row.CTime == "" {
+		closedRaw := row.closeTime()
+		if closedRaw == "" {
 			return 0, errors.New("Bitget history row missing close time")
 		}
-		closedAt, err := strconv.ParseInt(row.CTime, 10, 64)
+		closedAt, err := strconv.ParseInt(closedRaw, 10, 64)
 		if err != nil {
 			return 0, errors.New("invalid Bitget history close time")
 		}
@@ -347,7 +418,7 @@ type Executor struct {
 
 func NewExecutor(settings Settings, journal Journal) (*Executor, error) {
 	if settings.APIKey == "" || settings.APISecret == "" || settings.Passphrase == "" {
-		return nil, errors.New("Bitget demo credentials are required")
+		return nil, errors.New("Bitget credentials are required")
 	}
 	if journal == nil {
 		return nil, errors.New("Bitget execution journal is required")
@@ -396,10 +467,6 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 	}
 	if a.AI.Status != "validated" || a.AI.Verdict != "approve" {
 		result.Reason = "ai_approval_required"
-		return result
-	}
-	if a.Ticker.AsOf.IsZero() || e.now().Sub(a.Ticker.AsOf) > 30*time.Second || e.now().Before(a.Ticker.AsOf.Add(-5*time.Second)) {
-		result.Reason = "stale_analysis_quote"
 		return result
 	}
 	clientOID := stableClientOID(a)
@@ -478,25 +545,12 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		result.Reason = "invalid_account_equity"
 		return result
 	}
-	available, err := finiteNumber(acc.Available)
+	available, err := isolatedAvailable(acc)
 	if err != nil || available <= 0 {
 		result.Reason = "invalid_available_balance"
 		return result
 	}
-	positionMode := ""
-	switch strings.ToLower(acc.HoldMode) {
-	case "single_hold":
-		positionMode = "one_way"
-	case "double_hold":
-		positionMode = "hedge"
-	default:
-		switch strings.ToLower(acc.PosMode) {
-		case "one_way_mode":
-			positionMode = "one_way"
-		case "hedge_mode":
-			positionMode = "hedge"
-		}
-	}
+	positionMode := positionModeOf(acc)
 	if positionMode == "" {
 		result.Reason = "unsupported_or_unknown_position_mode"
 		return result
@@ -593,9 +647,14 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		return result
 	}
 
-	if err := e.api.SetMarginMode(ctx, a.Instrument.Symbol); err != nil {
-		result.Reason = "isolated_margin_setup_failed"
-		return result
+	if !strings.EqualFold(strings.TrimSpace(acc.MarginMode), "isolated") {
+		if err := e.api.SetMarginMode(ctx, a.Instrument.Symbol); err != nil {
+			refreshed, accErr := e.api.Account(ctx, a.Instrument.Symbol)
+			if accErr != nil || !strings.EqualFold(strings.TrimSpace(refreshed.MarginMode), "isolated") {
+				result.Reason = "isolated_margin_setup_failed"
+				return result
+			}
+		}
 	}
 	holdSide := ""
 	if positionMode == "hedge" {
@@ -636,6 +695,14 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 	e.batchSymbols[a.Instrument.Symbol] = true
 	orderResult, err := e.api.PlaceMarketOrder(ctx, order)
 	if err != nil {
+		if definiteExchangeRejection(err) {
+			result.Status, result.Reason = "rejected", "order_rejected:"+err.Error()
+			record.Status = "rejected"
+			if updateErr := e.journal.Update(ctx, record); updateErr != nil {
+				result.Reason = "order_rejected_and_journal_update_failed"
+			}
+			return result
+		}
 		result.Status, result.Reason = "unknown", "order_submission_uncertain"
 		record.Status = "unknown"
 		if updateErr := e.journal.Update(ctx, record); updateErr != nil {
@@ -680,6 +747,30 @@ func roundPrice(value, tick float64, roundDown bool) (float64, error) {
 func stableClientOID(a *analysisv3.Analysis) string {
 	digest := sha256.Sum256([]byte(a.ID + "|" + a.Instrument.Symbol + "|" + a.Timeframe + "|" + a.AsOf.UTC().Format(time.RFC3339Nano)))
 	return "ta-" + fmt.Sprintf("%x", digest[:14])
+}
+
+func isolatedAvailable(acc account) (float64, error) {
+	raw := strings.TrimSpace(acc.IsolatedMaxAvailable)
+	if raw == "" {
+		raw = acc.Available
+	}
+	return finiteNumber(raw)
+}
+
+func positionModeOf(acc account) string {
+	switch strings.ToLower(strings.TrimSpace(acc.PosMode)) {
+	case "one_way_mode":
+		return "one_way"
+	case "hedge_mode":
+		return "hedge"
+	}
+	switch strings.ToLower(strings.TrimSpace(acc.HoldMode)) {
+	case "single_hold", "one_way_mode":
+		return "one_way"
+	case "double_hold", "hedge_mode":
+		return "hedge"
+	}
+	return ""
 }
 
 func finiteNumber(raw string) (float64, error) {
