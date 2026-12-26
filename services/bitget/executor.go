@@ -205,16 +205,29 @@ type orderResponse struct {
 	ClientOID string `json:"clientOid"`
 }
 
+type planOrder struct {
+	PlanType     string `json:"planType"`
+	Symbol       string `json:"symbol"`
+	Size         string `json:"size"`
+	TriggerPrice string `json:"triggerPrice"`
+}
+
+type pendingPlans struct {
+	EntrustedList []planOrder `json:"entrustedList"`
+}
+
 type api interface {
 	Contract(context.Context, string) (contract, error)
 	Ticker(context.Context, string) (ticker, error)
 	Account(context.Context, string) (account, error)
 	Positions(context.Context) ([]position, error)
+	PendingTPSL(context.Context, string) ([]planOrder, error)
 	TodayNetProfit(context.Context, time.Time) (float64, error)
 	SetMarginMode(context.Context, string) error
 	SetLeverage(context.Context, string, int, string) error
 	PlaceMarketOrder(context.Context, map[string]string) (orderResponse, error)
-	PlacePosTPSL(context.Context, string, string, string, string) error
+	PlacePosStopLoss(context.Context, string, string, string) error
+	PlacePartialTP(context.Context, string, string, string, string) error
 	ClosePosition(context.Context, string, string) error
 }
 
@@ -416,12 +429,29 @@ func (c *Client) PlaceMarketOrder(ctx context.Context, order map[string]string) 
 	return result, err
 }
 
-func (c *Client) PlacePosTPSL(ctx context.Context, symbol, holdSide, stopLoss, takeProfit string) error {
+func (c *Client) PlacePosStopLoss(ctx context.Context, symbol, holdSide, stopLoss string) error {
 	return c.request(ctx, http.MethodPost, "/api/v2/mix/order/place-pos-tpsl", map[string]string{
 		"marginCoin": "USDT", "productType": productType, "symbol": symbol, "holdSide": holdSide,
 		"stopLossTriggerPrice": stopLoss, "stopLossTriggerType": "mark_price",
-		"stopSurplusTriggerPrice": takeProfit, "stopSurplusTriggerType": "mark_price",
 	}, true, nil)
+}
+
+func (c *Client) PlacePartialTP(ctx context.Context, symbol, holdSide, triggerPrice, size string) error {
+	return c.request(ctx, http.MethodPost, "/api/v2/mix/order/place-tpsl-order", map[string]string{
+		"marginCoin": "USDT", "productType": productType, "symbol": symbol, "holdSide": holdSide,
+		"planType": "profit_plan", "triggerPrice": triggerPrice, "triggerType": "mark_price",
+		"executePrice": "0", "size": size,
+	}, true, nil)
+}
+
+func (c *Client) PendingTPSL(ctx context.Context, symbol string) ([]planOrder, error) {
+	path := "/api/v2/mix/order/orders-plan-pending?planType=profit_loss&productType=" + productType +
+		"&symbol=" + url.QueryEscape(symbol)
+	var result pendingPlans
+	if err := c.request(ctx, http.MethodGet, path, nil, true, &result); err != nil {
+		return nil, err
+	}
+	return result.EntrustedList, nil
 }
 
 func (c *Client) ClosePosition(ctx context.Context, symbol, holdSide string) error {
@@ -687,14 +717,24 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		result.Reason = "below_exchange_minimum_notional"
 		return result
 	}
-	takeProfit, err := roundPrice(a.Plan.Targets[0], tickSize, a.Signal == "LONG")
-	if err != nil {
-		result.Reason = "invalid_take_profit"
-		return result
-	}
-	if (a.Signal == "LONG" && takeProfit <= entry) || (a.Signal == "SHORT" && takeProfit >= entry) {
-		result.Reason = "invalid_take_profit"
-		return result
+	var targetTexts [3]string
+	previousTarget := entry
+	for i, rawTarget := range a.Plan.Targets {
+		takeProfit, roundErr := roundPrice(rawTarget, tickSize, a.Signal == "LONG")
+		if roundErr != nil {
+			result.Reason = "invalid_take_profit"
+			return result
+		}
+		if (a.Signal == "LONG" && takeProfit <= previousTarget) || (a.Signal == "SHORT" && takeProfit >= previousTarget) {
+			result.Reason = "invalid_take_profit"
+			return result
+		}
+		targetTexts[i], err = formatStep(takeProfit, contractInfo.PriceEndStep)
+		if err != nil {
+			result.Reason = "invalid_take_profit"
+			return result
+		}
+		previousTarget = takeProfit
 	}
 	sizeText, err := formatStep(size, contractInfo.SizeStep)
 	if err != nil {
@@ -704,11 +744,6 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 	stopText, err := formatStep(stop, contractInfo.PriceEndStep)
 	if err != nil {
 		result.Reason = "invalid_stop_loss"
-		return result
-	}
-	takeProfitText, err := formatStep(takeProfit, contractInfo.PriceEndStep)
-	if err != nil {
-		result.Reason = "invalid_take_profit"
 		return result
 	}
 
@@ -740,7 +775,7 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 		"symbol": a.Instrument.Symbol, "productType": productType, "marginMode": "isolated",
 		"marginCoin": "USDT", "size": sizeText, "side": side, "orderType": "market",
 		"force": "gtc", "clientOid": clientOID,
-		"presetStopLossPrice": stopText, "presetStopSurplusPrice": takeProfitText,
+		"presetStopLossPrice": stopText,
 	}
 	if positionMode == "hedge" {
 		order["tradeSide"] = "open"
@@ -768,17 +803,17 @@ func (e *Executor) executeOne(ctx context.Context, a *analysisv3.Analysis) Execu
 			}
 			return result
 		}
-		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "unknown", "order_submission_uncertain")
+		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, targetTexts, contractInfo.SizeStep, "unknown", "order_submission_uncertain")
 	}
 	if orderResult.OrderID == "" {
-		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "unknown", "order_confirmation_missing")
+		return e.settleFill(ctx, result, record, a, size, positionMode, stopText, targetTexts, contractInfo.SizeStep, "unknown", "order_confirmation_missing")
 	}
 	result.OrderID = orderResult.OrderID
 	record.ExchangeOrderID = orderResult.OrderID
-	return e.settleFill(ctx, result, record, a, size, positionMode, stopText, takeProfitText, "submitted", "")
+	return e.settleFill(ctx, result, record, a, size, positionMode, stopText, targetTexts, contractInfo.SizeStep, "submitted", "")
 }
 
-func (e *Executor) settleFill(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, size float64, positionMode, stopText, takeProfitText, status, reason string) Execution {
+func (e *Executor) settleFill(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, size float64, positionMode, stopText string, targetTexts [3]string, sizeStep, status, reason string) Execution {
 	pos, found, inspectErr := e.waitForFill(ctx, a.Instrument.Symbol, a.Signal, size)
 	if inspectErr != nil {
 		result.Status, result.Reason = "unknown", "fill_verification_unavailable"
@@ -800,27 +835,34 @@ func (e *Executor) settleFill(ctx context.Context, result Execution, record Exec
 	if fillMismatch(pos, a.Signal, size) != "" {
 		return e.closeUnprotected(ctx, result, record, a, positionMode, pos)
 	}
-	if !positionProtected(pos) {
-		attachErr := e.attachProtection(ctx, a, positionMode, stopText, takeProfitText)
-		checked, stillOpen, rereadErr := e.waitForFill(ctx, a.Instrument.Symbol, a.Signal, size)
-		if rereadErr != nil {
+	attachErr := e.attachProtection(ctx, a, positionMode, pos, stopText, targetTexts, size, sizeStep)
+	checked, stillOpen, protected, rereadErr := e.waitForProtection(ctx, a.Instrument.Symbol, a.Signal, size, targetTexts, sizeStep)
+	if rereadErr != nil {
+		result.Status, result.Reason = "unknown", "fill_verification_unavailable"
+		record.Status = "unknown"
+		_ = e.journal.Update(ctx, record)
+		return result
+	}
+	if stillOpen && fillMismatch(checked, a.Signal, size) != "" {
+		return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
+	}
+	if attachErr != nil && !protected {
+		if !stillOpen {
 			result.Status, result.Reason = "unknown", "fill_verification_unavailable"
 			record.Status = "unknown"
 			_ = e.journal.Update(ctx, record)
 			return result
 		}
-		if stillOpen && fillMismatch(checked, a.Signal, size) != "" {
-			return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
+		return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
+	}
+	if !protected {
+		if !stillOpen {
+			result.Status, result.Reason = "unknown", "fill_verification_unavailable"
+			record.Status = "unknown"
+			_ = e.journal.Update(ctx, record)
+			return result
 		}
-		if attachErr != nil && (!stillOpen || !positionProtected(checked)) {
-			if !stillOpen {
-				result.Status, result.Reason = "unknown", "fill_verification_unavailable"
-				record.Status = "unknown"
-				_ = e.journal.Update(ctx, record)
-				return result
-			}
-			return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
-		}
+		return e.closeUnprotected(ctx, result, record, a, positionMode, checked)
 	}
 	result.Status = "submitted"
 	if reason != "" && status != "submitted" {
@@ -853,7 +895,7 @@ func (e *Executor) waitForFill(ctx context.Context, symbol, signal string, size 
 			continue
 		}
 		last, found = pos, true
-		if fillMismatch(pos, signal, size) == "" && positionProtected(pos) {
+		if fillMismatch(pos, signal, size) == "" {
 			return pos, true, nil
 		}
 	}
@@ -866,8 +908,90 @@ func (e *Executor) waitForFill(ctx context.Context, symbol, signal string, size 
 	return position{}, false, nil
 }
 
-func (e *Executor) attachProtection(ctx context.Context, a *analysisv3.Analysis, positionMode, stopText, takeProfitText string) error {
-	return e.api.PlacePosTPSL(ctx, a.Instrument.Symbol, tpslHoldSide(positionMode, a.Signal), stopText, takeProfitText)
+func (e *Executor) waitForProtection(ctx context.Context, symbol, signal string, size float64, targetTexts [3]string, sizeStep string) (position, bool, bool, error) {
+	retries := e.fillRetries
+	if retries < 1 {
+		retries = 1
+	}
+	var last position
+	found := false
+	for i := 0; i < retries; i++ {
+		e.wait(ctx)
+		pos, ok, err := e.findOpenPosition(ctx, symbol)
+		if err != nil {
+			return position{}, false, false, err
+		}
+		if !ok {
+			continue
+		}
+		last, found = pos, true
+		if fillMismatch(pos, signal, size) != "" {
+			continue
+		}
+		ready, readyErr := e.stagedProtectionReady(ctx, symbol, pos, true, targetTexts, size, sizeStep)
+		if readyErr != nil {
+			return pos, true, false, readyErr
+		}
+		if ready {
+			return pos, true, true, nil
+		}
+	}
+	return last, found, false, nil
+}
+
+func (e *Executor) attachProtection(ctx context.Context, a *analysisv3.Analysis, positionMode string, pos position, stopText string, targetTexts [3]string, size float64, sizeStep string) error {
+	holdSide := tpslHoldSide(positionMode, a.Signal)
+	if !positionHasStop(pos) {
+		if err := e.api.PlacePosStopLoss(ctx, a.Instrument.Symbol, holdSide, stopText); err != nil {
+			return err
+		}
+	}
+	step, err := finiteNumber(sizeStep)
+	if err != nil || step <= 0 {
+		return errors.New("invalid size step")
+	}
+	splits := splitTakeProfitSizes(size, step)
+	existing, pendingErr := e.api.PendingTPSL(ctx, a.Instrument.Symbol)
+	if pendingErr != nil {
+		return pendingErr
+	}
+	for i, split := range splits {
+		splitText, formatErr := formatStep(split, sizeStep)
+		if formatErr != nil {
+			return formatErr
+		}
+		if partialTPExists(existing, a.Instrument.Symbol, targetTexts[i], splitText) {
+			continue
+		}
+		if err := e.api.PlacePartialTP(ctx, a.Instrument.Symbol, holdSide, targetTexts[i], splitText); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Executor) stagedProtectionReady(ctx context.Context, symbol string, pos position, found bool, targetTexts [3]string, size float64, sizeStep string) (bool, error) {
+	if !found || !positionHasStop(pos) {
+		return false, nil
+	}
+	step, err := finiteNumber(sizeStep)
+	if err != nil || step <= 0 {
+		return false, err
+	}
+	plans, err := e.api.PendingTPSL(ctx, symbol)
+	if err != nil {
+		return false, err
+	}
+	for i, split := range splitTakeProfitSizes(size, step) {
+		splitText, formatErr := formatStep(split, sizeStep)
+		if formatErr != nil {
+			return false, formatErr
+		}
+		if !partialTPExists(plans, symbol, targetTexts[i], splitText) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (e *Executor) wait(ctx context.Context) {
@@ -934,10 +1058,52 @@ func fillMismatch(pos position, signal string, size float64) string {
 	return ""
 }
 
-func positionProtected(pos position) bool {
-	stop, stopErr := finiteNumber(pos.StopLoss)
-	take, takeErr := finiteNumber(pos.TakeProfit)
-	return stopErr == nil && takeErr == nil && stop > 0 && take > 0
+func positionHasStop(pos position) bool {
+	stop, err := finiteNumber(pos.StopLoss)
+	return err == nil && stop > 0
+}
+
+func splitTakeProfitSizes(size, step float64) []float64 {
+	if size <= 0 || step <= 0 {
+		return nil
+	}
+	lots := int(math.Round(size / step))
+	if lots < 1 {
+		return nil
+	}
+	n := 3
+	if lots < 3 {
+		n = lots
+	}
+	base, rem := lots/n, lots%n
+	out := make([]float64, n)
+	for i := 0; i < n; i++ {
+		qty := base
+		if i >= n-rem {
+			qty++
+		}
+		out[i] = float64(qty) * step
+	}
+	return out
+}
+
+func partialTPExists(plans []planOrder, symbol, trigger, size string) bool {
+	wantTrigger, triggerErr := finiteNumber(trigger)
+	wantSize, sizeErr := finiteNumber(size)
+	if triggerErr != nil || sizeErr != nil {
+		return false
+	}
+	for _, plan := range plans {
+		if !strings.EqualFold(plan.Symbol, symbol) || plan.PlanType != "profit_plan" {
+			continue
+		}
+		gotTrigger, err1 := finiteNumber(plan.TriggerPrice)
+		gotSize, err2 := finiteNumber(plan.Size)
+		if err1 == nil && err2 == nil && math.Abs(gotTrigger-wantTrigger) <= 1e-8 && math.Abs(gotSize-wantSize) <= 1e-8 {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Executor) closeUnprotected(ctx context.Context, result Execution, record ExecutionRecord, a *analysisv3.Analysis, positionMode string, pos position) Execution {

@@ -192,10 +192,12 @@ Sebelum mengaktifkan:
    tidak menahan order; penolakan AI eksplisit tetap menahan. Executor menolak
    selisih harga di atas 0,5%, quote eksekusi basi, scan yang tidak menyelesaikan
    satu simbol pun, data saldo/posisi/PnL yang tidak lengkap, dan order duplikat.
-   Setelah order terkirim, fill serta SL/TP dicek ulang beberapa kali. Jika fill
-   sesuai rencana tetapi SL/TP belum terlihat, executor memasang TP/SL posisi
-   dan membiarkan posisi terbuka. Posisi ditutup hanya jika sisi atau ukuran
-   fill tidak sesuai, atau jika proteksi gagal dipasang. Jika pembacaan posisi
+   Setelah order terkirim, fill dicek ulang beberapa kali. Executor memasang SL
+   untuk seluruh posisi, lalu TP bertahap di `targets[0]`, `targets[1]`, dan
+   `targets[2]` dengan ukuran yang dibagi sesuai langkah kontrak. Jika fill
+   sesuai rencana tetapi proteksi belum terlihat, SL dan TP bertahap dipasang
+   dan posisi dibiarkan terbuka. Posisi ditutup hanya jika sisi atau ukuran
+   fill tidak sesuai, atau jika SL/TP gagal dipasang. Jika pembacaan posisi
    gagal sementara, status dicatat `unknown` tanpa menutup fill yang sudah
    terkirim. Jika hasil submit tidak pasti, catatannya tetap terkunci agar scan
    berikutnya tidak mengulang order otomatis. Jika ukuran hasil risiko masih di

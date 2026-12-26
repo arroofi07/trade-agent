@@ -200,13 +200,16 @@ and insufficient balance/risk limits. If risk sizing lands below the exchange
 minimum notional, size is raised to that minimum when remaining daily loss
 capacity and available margin still allow it. A scan that finished some symbols still
 executes the completed eligible candidates. Orders request isolated margin,
-cap leverage at 15x, and attach stop-loss plus the first target. After submit,
-the executor retries the position read for a few seconds and verifies fill
-side, size, stop-loss, and take-profit. If the fill matches but SL/TP are not
-yet visible, it attaches position TP/SL instead of closing. It closes the
-position only when the fill side or size does not match the plan, or when
-protection still cannot be attached. A temporary position-read failure leaves
-the submitted order marked unknown and does not flash-close a valid fill. It
+cap leverage at 15x, and attach a full-position stop-loss. After submit, the
+executor retries the position read for a few seconds and verifies fill side
+and size. It then places staged take-profit plans for `targets[0]`,
+`targets[1]`, and `targets[2]`, splitting size as evenly as the contract step
+allows and leaving any remainder on the later targets. If the fill matches but
+protection is not yet visible, it attaches SL and the staged TPs instead of
+closing. It closes the position only when the fill side or size does not match
+the plan, or when SL or staged TPs still cannot be attached. A temporary
+position-read failure leaves the submitted order marked unknown and does not
+flash-close a valid fill. It
 reserves an estimated 0.2% round-trip fee
 in order sizing; actual fees and slippage can differ. Risk defaults are 10% of
 USDT equity per position and a 25 USDT daily loss ceiling; open risk to

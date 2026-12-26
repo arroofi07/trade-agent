@@ -43,7 +43,9 @@ type fakeAPI struct {
 	tpslErr               error
 	tpslHoldSide          string
 	tpslStop              string
-	tpslTake              string
+	partialTPs            []planOrder
+	partialTPErr          error
+	pendingErr            error
 	closes                int
 	closeErr              error
 	closeHoldSide         string
@@ -83,7 +85,7 @@ func (f *fakeAPI) Positions(context.Context) ([]position, error) {
 		}
 		rows := append([]position(nil), f.filled...)
 		if f.protectAfterReads > 0 && f.fillReads < f.protectAfterReads && len(rows) > 0 {
-			rows[0].StopLoss, rows[0].TakeProfit = "", ""
+			rows[0].StopLoss = ""
 		}
 		return rows, nil
 	}
@@ -117,10 +119,10 @@ func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (
 	}
 	fill := position{
 		Symbol: order["symbol"], HoldSide: holdSide, Total: order["size"], OpenPrice: "100",
-		StopLoss: order["presetStopLossPrice"], TakeProfit: order["presetStopSurplusPrice"],
+		StopLoss: order["presetStopLossPrice"],
 	}
 	if f.unprotectedFill {
-		fill.StopLoss, fill.TakeProfit = "", ""
+		fill.StopLoss = ""
 	}
 	if f.fillTotal != "" {
 		fill.Total = f.fillTotal
@@ -133,16 +135,34 @@ func (f *fakeAPI) PlaceMarketOrder(_ context.Context, order map[string]string) (
 	return orderResponse{OrderID: "test-order"}, nil
 }
 
-func (f *fakeAPI) PlacePosTPSL(_ context.Context, _ string, holdSide, stopLoss, takeProfit string) error {
+func (f *fakeAPI) PlacePosStopLoss(_ context.Context, _ string, holdSide, stopLoss string) error {
 	f.tpslCalls++
-	f.tpslHoldSide, f.tpslStop, f.tpslTake = holdSide, stopLoss, takeProfit
+	f.tpslHoldSide, f.tpslStop = holdSide, stopLoss
 	if f.tpslErr != nil {
 		return f.tpslErr
 	}
 	if len(f.filled) > 0 {
-		f.filled[0].StopLoss, f.filled[0].TakeProfit = stopLoss, takeProfit
+		f.filled[0].StopLoss = stopLoss
 	}
 	return nil
+}
+
+func (f *fakeAPI) PlacePartialTP(_ context.Context, symbol, holdSide, triggerPrice, size string) error {
+	f.tpslHoldSide = holdSide
+	if f.partialTPErr != nil {
+		return f.partialTPErr
+	}
+	f.partialTPs = append(f.partialTPs, planOrder{
+		PlanType: "profit_plan", Symbol: symbol, Size: size, TriggerPrice: triggerPrice,
+	})
+	return nil
+}
+
+func (f *fakeAPI) PendingTPSL(context.Context, string) ([]planOrder, error) {
+	if f.pendingErr != nil {
+		return nil, f.pendingErr
+	}
+	return append([]planOrder(nil), f.partialTPs...), nil
 }
 
 func (f *fakeAPI) ClosePosition(_ context.Context, _ string, holdSide string) error {
@@ -205,8 +225,12 @@ func TestExecutorSubmitsProtectedIsolatedOrderWithinDailyRisk(t *testing.T) {
 		t.Fatalf("unexpected setup calls: %+v", f)
 	}
 	if f.order["marginMode"] != "isolated" || f.order["presetStopLossPrice"] != "98.00" ||
-		f.order["presetStopSurplusPrice"] != "103.00" || f.order["side"] != "buy" {
+		f.order["presetStopSurplusPrice"] != "" || f.order["side"] != "buy" {
 		t.Fatalf("order missing safety fields: %+v", f.order)
+	}
+	if len(f.partialTPs) != 3 || f.partialTPs[0].TriggerPrice != "103.00" ||
+		f.partialTPs[1].TriggerPrice != "105.00" || f.partialTPs[2].TriggerPrice != "108.00" {
+		t.Fatalf("staged take profits: %+v", f.partialTPs)
 	}
 	size, err := finiteNumber(f.order["size"])
 	if err != nil || size*(100.01-98+100.01*feeReserve) > 25 || size*100/15 > 1000 {
@@ -404,8 +428,8 @@ func TestExecutorKeepsFillWhenProtectionAppearsAfterRetry(t *testing.T) {
 	f := validFakeAPI()
 	f.protectAfterReads = 3
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
-	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || f.tpslCalls != 0 {
-		t.Fatalf("result=%+v submitted=%d closes=%d tpsl=%d reads=%d", result[0], f.submissions, f.closes, f.tpslCalls, f.fillReads)
+	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || len(f.partialTPs) != 3 {
+		t.Fatalf("result=%+v submitted=%d closes=%d tps=%d reads=%d", result[0], f.submissions, f.closes, len(f.partialTPs), f.fillReads)
 	}
 }
 
@@ -413,11 +437,11 @@ func TestExecutorAttachesTPSLWhenFillUnprotected(t *testing.T) {
 	f := validFakeAPI()
 	f.unprotectedFill = true
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
-	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || f.tpslCalls != 1 {
-		t.Fatalf("result=%+v submitted=%d closes=%d tpsl=%d", result[0], f.submissions, f.closes, f.tpslCalls)
+	if result[0].Status != "submitted" || f.submissions != 1 || f.closes != 0 || f.tpslCalls != 1 || len(f.partialTPs) != 3 {
+		t.Fatalf("result=%+v submitted=%d closes=%d tpsl=%d tps=%d", result[0], f.submissions, f.closes, f.tpslCalls, len(f.partialTPs))
 	}
-	if f.tpslHoldSide != "buy" || f.tpslStop != "98.00" || f.tpslTake != "103.00" {
-		t.Fatalf("tpsl payload side=%s stop=%s take=%s", f.tpslHoldSide, f.tpslStop, f.tpslTake)
+	if f.tpslHoldSide != "buy" || f.tpslStop != "98.00" {
+		t.Fatalf("tpsl payload side=%s stop=%s", f.tpslHoldSide, f.tpslStop)
 	}
 }
 
@@ -438,6 +462,25 @@ func TestExecutorClosesUnprotectedFillWhenTPSLAttachFails(t *testing.T) {
 	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
 	if result[0].Status != "closed_unprotected" || f.submissions != 1 || f.tpslCalls != 1 || f.closes != 1 {
 		t.Fatalf("result=%+v submitted=%d tpsl=%d closes=%d", result[0], f.submissions, f.tpslCalls, f.closes)
+	}
+}
+
+func TestExecutorClosesFillWhenPartialTPAttachFails(t *testing.T) {
+	f := validFakeAPI()
+	f.partialTPErr = fmt.Errorf("tp rejected")
+	result := newFakeExecutor(f).Execute(context.Background(), []*analysisv3.Analysis{validAnalysis()})
+	if result[0].Status != "closed_unprotected" || f.closes != 1 {
+		t.Fatalf("result=%+v closes=%d", result[0], f.closes)
+	}
+}
+
+func TestSplitTakeProfitSizesKeepsRemainderOnLaterTargets(t *testing.T) {
+	got := splitTakeProfitSizes(7, 1)
+	if len(got) != 3 || got[0] != 2 || got[1] != 2 || got[2] != 3 {
+		t.Fatalf("splits=%v", got)
+	}
+	if got := splitTakeProfitSizes(2, 1); len(got) != 2 || got[0] != 1 || got[1] != 1 {
+		t.Fatalf("two-lot splits=%v", got)
 	}
 }
 
