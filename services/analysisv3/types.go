@@ -61,7 +61,7 @@ type Market interface {
 	Instrument(context.Context, string) (Instrument, error)
 	Ticker(context.Context, string) (Ticker, error)
 	Candles(context.Context, string, string, time.Time) ([]models.KlineData, error)
-	Universe(context.Context, int) ([]string, error)
+	Universe(context.Context, int, string) ([]string, error)
 }
 
 type Quality struct {
@@ -148,14 +148,15 @@ type ScanOptions struct {
 	MinStrength   int    `json:"min_strength"`
 	SignalMode    string `json:"signal_mode"`
 	SortBy        string `json:"sort_by"`
+	Universe      string `json:"universe"`
 }
 
 func (o ScanOptions) Validate() error {
 	if _, ok := Duration(o.Timeframe); !ok {
 		return failure("INVALID_TIMEFRAME", "supported: 15m, 1h, 4h, 1d", 400)
 	}
-	if o.UniverseLimit < 1 || o.UniverseLimit > 50 || o.Top < 1 || o.Top > 20 || o.MinStrength < 0 || o.MinStrength > 100 {
-		return failure("INVALID_QUERY", "universe_limit: 1..50, top: 1..20, min_strength: 0..100", 400)
+	if o.UniverseLimit < 1 || o.UniverseLimit > 100 || o.Top < 1 || o.Top > 40 || o.MinStrength < 0 || o.MinStrength > 100 {
+		return failure("INVALID_QUERY", "universe_limit: 1..100, top: 1..40, min_strength: 0..100", 400)
 	}
 	if o.SignalMode != "all" && o.SignalMode != "long" && o.SignalMode != "short" {
 		return failure("INVALID_QUERY", "signal_mode: all, long, short", 400)
@@ -163,10 +164,13 @@ func (o ScanOptions) Validate() error {
 	if o.SortBy != "strength" && o.SortBy != "volume" {
 		return failure("INVALID_QUERY", "sort_by: strength, volume", 400)
 	}
+	if o.Universe != "popular" && o.Universe != "gainer" && o.Universe != "loser" && o.Universe != "new" {
+		return failure("INVALID_QUERY", "universe: popular, gainer, loser, new", 400)
+	}
 	return nil
 }
 func (o ScanOptions) key() string {
-	return fmt.Sprintf("%s|%s|%d|%d|%d|%s|%s", StrategyVersion, o.Timeframe, o.UniverseLimit, o.Top, o.MinStrength, o.SignalMode, o.SortBy)
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%s|%s|%s", StrategyVersion, o.Timeframe, o.UniverseLimit, o.Top, o.MinStrength, o.SignalMode, o.SortBy, o.Universe)
 }
 
 type Skipped struct {

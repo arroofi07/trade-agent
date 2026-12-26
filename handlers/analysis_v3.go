@@ -52,11 +52,11 @@ func (h *AnalysisV3Handler) Scan(c fiber.Ctx) error {
 }
 
 func scanOptions(c fiber.Ctx) (analysisv3.ScanOptions, error) {
-	options := analysisv3.ScanOptions{Timeframe: strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1h"))), SignalMode: strings.ToLower(c.Query("signal_mode", "all")), SortBy: strings.ToLower(c.Query("sort_by", "strength"))}
+	options := analysisv3.ScanOptions{Timeframe: strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1h"))), SignalMode: strings.ToLower(c.Query("signal_mode", "all")), SortBy: strings.ToLower(c.Query("sort_by", "strength")), Universe: strings.ToLower(strings.TrimSpace(c.Query("universe", "popular")))}
 	for name, field := range map[string]struct {
 		value    *int
 		fallback string
-	}{"universe_limit": {&options.UniverseLimit, "20"}, "top": {&options.Top, "5"}, "min_strength": {&options.MinStrength, "30"}} {
+	}{"universe_limit": {&options.UniverseLimit, "40"}, "top": {&options.Top, "10"}, "min_strength": {&options.MinStrength, "30"}} {
 		v, err := strconv.Atoi(c.Query(name, field.fallback))
 		if err != nil {
 			return options, c.Status(400).JSON(fiber.Map{"error": "INVALID_QUERY", "message": name + " must be an integer"})

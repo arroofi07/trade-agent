@@ -28,6 +28,7 @@ type Bitget struct {
 	nextRequest   time.Time
 	metadataMu    sync.Mutex
 	metadata      map[string]Instrument
+	listedAt      map[string]int64
 	metadataUntil time.Time
 	refresh       chan struct{}
 }
@@ -182,6 +183,8 @@ type bitgetContract struct {
 	Quote        string `json:"quoteCoin"`
 	PricePlace   string `json:"pricePlace"`
 	PriceEndStep string `json:"priceEndStep"`
+	OpenTime     string `json:"openTime"`
+	LaunchTime   string `json:"launchTime"`
 }
 
 func bitgetTickSize(row bitgetContract) (string, error) {
@@ -217,10 +220,11 @@ func (b *Bitget) instruments(ctx context.Context) (map[string]Instrument, error)
 		pending := make(chan struct{})
 		b.refresh = pending
 		b.metadataMu.Unlock()
-		result, err := b.loadInstruments(ctx)
+		result, listed, err := b.loadInstruments(ctx)
 		b.metadataMu.Lock()
 		if err == nil {
 			b.metadata = result
+			b.listedAt = listed
 			b.metadataUntil = time.Now().Add(10 * time.Minute)
 		}
 		b.refresh = nil
@@ -230,27 +234,44 @@ func (b *Bitget) instruments(ctx context.Context) (map[string]Instrument, error)
 	}
 }
 
-func (b *Bitget) loadInstruments(ctx context.Context) (map[string]Instrument, error) {
+func listingTimestamp(row bitgetContract) int64 {
+	for _, raw := range []string{row.OpenTime, row.LaunchTime} {
+		if raw == "" || raw == "-1" || raw == "0" {
+			continue
+		}
+		ms, err := strconv.ParseInt(raw, 10, 64)
+		if err == nil && ms > 0 {
+			return ms
+		}
+	}
+	return 0
+}
+
+func (b *Bitget) loadInstruments(ctx context.Context) (map[string]Instrument, map[string]int64, error) {
 	var response []bitgetContract
 	err := b.get(ctx, "/api/v2/mix/market/contracts", url.Values{"productType": {bitgetProductType}}, &response)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := map[string]Instrument{}
+	listed := map[string]int64{}
 	for _, row := range response {
 		if row.Type != "perpetual" || row.Status != "normal" || row.Quote != "USDT" {
 			continue
 		}
 		tick, err := bitgetTickSize(row)
 		if err != nil {
-			return nil, failure("MARKET_PARSE_ERROR", "invalid instrument tick size", 502)
+			return nil, nil, failure("MARKET_PARSE_ERROR", "invalid instrument tick size", 502)
 		}
 		out[row.Symbol] = Instrument{"bitget", "linear_perpetual", row.Symbol, row.Quote, row.Quote, tick}
+		if ts := listingTimestamp(row); ts > 0 {
+			listed[row.Symbol] = ts
+		}
 	}
 	if len(out) == 0 {
-		return nil, failure("MARKET_UNAVAILABLE", "no eligible Bitget instruments", 502)
+		return nil, nil, failure("MARKET_UNAVAILABLE", "no eligible Bitget instruments", 502)
 	}
-	return out, nil
+	return out, listed, nil
 }
 
 func (b *Bitget) Instrument(ctx context.Context, raw string) (Instrument, error) {
@@ -421,38 +442,80 @@ func (b *Bitget) Candles(ctx context.Context, symbol, tf string, asOf time.Time)
 	return out, nil
 }
 
-func (b *Bitget) Universe(ctx context.Context, limit int) ([]string, error) {
+func (b *Bitget) Universe(ctx context.Context, limit int, mode string) ([]string, error) {
+	if mode == "" {
+		mode = "popular"
+	}
 	instruments, err := b.instruments(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tickers, err := b.tickerRows(ctx)
-	if err != nil {
-		return nil, err
-	}
+	b.metadataMu.Lock()
+	listedAt := b.listedAt
+	b.metadataMu.Unlock()
 	type candidate struct {
 		symbol string
 		volume float64
+		change float64
+		listed int64
 	}
 	rows := []candidate{}
 	seen := map[string]bool{}
-	for _, r := range tickers {
-		if _, ok := instruments[r.Symbol]; !ok || seen[r.Symbol] {
-			continue
+	if mode == "new" {
+		for symbol := range instruments {
+			listed := listedAt[symbol]
+			if listed <= 0 || seen[symbol] {
+				continue
+			}
+			seen[symbol] = true
+			rows = append(rows, candidate{symbol: symbol, listed: listed})
 		}
-		v, err := number(r.Volume)
-		if err != nil || v <= 0 {
-			continue
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].listed == rows[j].listed {
+				return rows[i].symbol < rows[j].symbol
+			}
+			return rows[i].listed > rows[j].listed
+		})
+	} else {
+		tickers, err := b.tickerRows(ctx)
+		if err != nil {
+			return nil, err
 		}
-		seen[r.Symbol] = true
-		rows = append(rows, candidate{r.Symbol, v})
+		for _, r := range tickers {
+			if _, ok := instruments[r.Symbol]; !ok || seen[r.Symbol] {
+				continue
+			}
+			v, err := number(r.Volume)
+			if err != nil || v <= 0 {
+				continue
+			}
+			change, changeErr := number(r.Change24h)
+			if (mode == "gainer" || mode == "loser") && changeErr != nil {
+				continue
+			}
+			seen[r.Symbol] = true
+			rows = append(rows, candidate{symbol: r.Symbol, volume: v, change: change})
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			switch mode {
+			case "gainer":
+				if rows[i].change == rows[j].change {
+					return rows[i].volume > rows[j].volume
+				}
+				return rows[i].change > rows[j].change
+			case "loser":
+				if rows[i].change == rows[j].change {
+					return rows[i].volume > rows[j].volume
+				}
+				return rows[i].change < rows[j].change
+			default:
+				if rows[i].volume == rows[j].volume {
+					return rows[i].symbol < rows[j].symbol
+				}
+				return rows[i].volume > rows[j].volume
+			}
+		})
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].volume == rows[j].volume {
-			return rows[i].symbol < rows[j].symbol
-		}
-		return rows[i].volume > rows[j].volume
-	})
 	if limit > len(rows) {
 		limit = len(rows)
 	}

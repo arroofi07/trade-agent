@@ -114,20 +114,22 @@ are outside this version. Existing funding is contextual input, not a P&L foreca
 ## Scan
 
 ```http
-GET /api/crypto/scan-opportunities-v3?timeframe=1h&universe_limit=20&top=5&min_strength=30&signal_mode=all&sort_by=strength
+GET /api/crypto/scan-opportunities-v3?timeframe=1h&universe=popular&universe_limit=40&top=10&min_strength=30&signal_mode=all&sort_by=strength
 ```
 
 | Query | Default | Allowed |
 | --- | --- | --- |
 | `timeframe` | `1h` | 15m, 1h, 4h, 1d |
-| `universe_limit` | 20 | 1–50 |
-| `top` | 5 | 1–20 |
+| `universe` | popular | popular, gainer, loser, new |
+| `universe_limit` | 40 | 1–100 |
+| `top` | 10 | 1–40 |
 | `min_strength` | 30 | 0–100 |
 | `signal_mode` | all | all, long, short |
 | `sort_by` | strength | strength, volume |
 
-The universe is ranked by USDT turnover and filtered through eligible instrument
-metadata. Each symbol uses the same pipeline as individual analysis and is saved,
+The universe is filtered through eligible instrument metadata, then ranked by
+the selected list: `popular` uses USDT turnover, `gainer` and `loser` use 24h
+price change, and `new` uses Bitget `openTime`. Each symbol uses the same pipeline as individual analysis and is saved,
 including completed WAIT outcomes. Up to four analyses run simultaneously across
 all v3 requests. Upstream calls share a 100 ms pacing limiter.
 
@@ -139,7 +141,7 @@ completed WAIT results are not trade candidates. A scan with incomplete work
 returns HTTP 200 with `partial=true` and is not cached.
 
 Results are cached for at most 20 seconds and never beyond the next 15-minute
-candle boundary or the 30-second quote freshness window. Keys include timeframe, universe limit, top, minimum strength,
+candle boundary or the 30-second quote freshness window. Keys include timeframe, universe list, universe limit, top, minimum strength,
 signal mode, sorting, and strategy version. Cache hits retain original timestamps
 and analysis IDs; they do not generate duplicate snapshots.
 
@@ -150,7 +152,7 @@ and analysis IDs; they do not generate duplicate snapshots.
 - HTTP 504: analysis deadline or propagated cancellation.
 - HTTP 200 + WAIT: usable response with failed data, direction or risk checks.
 - HTTP 200 + `persistence=failed`: analysis available but snapshot not saved.
-- Default deadline: individual analysis 45 seconds, scan 120 seconds, each AI
+- Default deadline: individual analysis 45 seconds, scan 180 seconds, each AI
   attempt 10 seconds, snapshot write 3 seconds (all bounded by their parent).
 - HTTP transport timeout is 12 seconds. Retry transient transport/5xx/rate-limit
   failures up to three attempts within the request deadline. All provider waits

@@ -74,7 +74,7 @@ func (m *fakeMarket) Candles(ctx context.Context, s, tf string, at time.Time) ([
 	}
 	return rows, nil
 }
-func (m *fakeMarket) Universe(ctx context.Context, limit int) ([]string, error) {
+func (m *fakeMarket) Universe(ctx context.Context, limit int, _ string) ([]string, error) {
 	if m.symbols == nil {
 		return []string{"BTCUSDT"}, nil
 	}
@@ -231,7 +231,7 @@ func TestScanParityCacheAndPartial(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	o := ScanOptions{"1h", 20, 5, 30, "all", "strength"}
+	o := ScanOptions{Timeframe: "1h", UniverseLimit: 20, Top: 5, MinStrength: 30, SignalMode: "all", SortBy: "strength", Universe: "popular"}
 	scan, e := s.Scan(context.Background(), o)
 	if e != nil {
 		t.Fatal(e)

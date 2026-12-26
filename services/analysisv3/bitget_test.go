@@ -254,9 +254,43 @@ func TestBitgetUniverseFiltersPerpetualsAndRanksByUSDTVolume(t *testing.T) {
 			return fixtureResponse(404, ""), nil
 		}
 	})
-	universe, err := b.Universe(context.Background(), 1)
+	universe, err := b.Universe(context.Background(), 1, "popular")
 	if err != nil || len(universe) != 1 || universe[0] != "ETHUSDT" {
 		t.Fatalf("%v %v", universe, err)
+	}
+}
+
+func TestBitgetUniverseRanksGainersLosersAndNewListings(t *testing.T) {
+	b := fixtureBitget(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/v2/mix/market/contracts":
+			return fixtureResponse(200, fixtureEnvelope([]any{
+				map[string]any{"symbol": "BTCUSDT", "symbolType": "perpetual", "symbolStatus": "normal", "quoteCoin": "USDT", "pricePlace": "1", "priceEndStep": "1", "openTime": "1000"},
+				map[string]any{"symbol": "ETHUSDT", "symbolType": "perpetual", "symbolStatus": "normal", "quoteCoin": "USDT", "pricePlace": "1", "priceEndStep": "1", "openTime": "3000"},
+				map[string]any{"symbol": "SOLUSDT", "symbolType": "perpetual", "symbolStatus": "normal", "quoteCoin": "USDT", "pricePlace": "1", "priceEndStep": "1", "openTime": "2000"},
+			})), nil
+		case "/api/v2/mix/market/tickers":
+			return fixtureResponse(200, fixtureEnvelope([]any{
+				map[string]string{"symbol": "BTCUSDT", "usdtVolume": "300", "change24h": "0.01"},
+				map[string]string{"symbol": "ETHUSDT", "usdtVolume": "200", "change24h": "0.08"},
+				map[string]string{"symbol": "SOLUSDT", "usdtVolume": "100", "change24h": "-0.05"},
+			})), nil
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			return fixtureResponse(404, ""), nil
+		}
+	})
+	gainers, err := b.Universe(context.Background(), 2, "gainer")
+	if err != nil || len(gainers) != 2 || gainers[0] != "ETHUSDT" || gainers[1] != "BTCUSDT" {
+		t.Fatalf("gainers=%v err=%v", gainers, err)
+	}
+	losers, err := b.Universe(context.Background(), 1, "loser")
+	if err != nil || len(losers) != 1 || losers[0] != "SOLUSDT" {
+		t.Fatalf("losers=%v err=%v", losers, err)
+	}
+	newest, err := b.Universe(context.Background(), 2, "new")
+	if err != nil || len(newest) != 2 || newest[0] != "ETHUSDT" || newest[1] != "SOLUSDT" {
+		t.Fatalf("new=%v err=%v", newest, err)
 	}
 }
 

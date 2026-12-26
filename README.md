@@ -194,7 +194,7 @@ Sebelum mengaktifkan:
 Panggilan endpoint (token harus dikirim sebagai header, bukan query string):
 
 ```http
-POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe_limit=20&top=5&min_strength=30
+POST /api/crypto/scan-opportunities-v3/execute?timeframe=1h&universe=gainer&universe_limit=40&top=10&min_strength=30
 Authorization: Bearer <BITGET_AUTOMATION_TOKEN>
 ```
 

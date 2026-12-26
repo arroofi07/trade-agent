@@ -33,7 +33,7 @@ func (handlerMarket) Candles(_ context.Context, _ string, tf string, at time.Tim
 	}
 	return out, nil
 }
-func (handlerMarket) Universe(context.Context, int) ([]string, error) {
+func (handlerMarket) Universe(context.Context, int, string) ([]string, error) {
 	return []string{"BTCUSDT"}, nil
 }
 
@@ -51,7 +51,7 @@ func TestAnalysisV3HTTPContract(t *testing.T) {
 	for _, tt := range []struct {
 		path   string
 		status int
-	}{{"/analyze/BTC", 200}, {"/analyze/BTC?timeframe=5m", 400}, {"/scan?min_strength=invalid", 400}, {"/scan?universe_limit=0", 400}, {"/scan?top=21", 400}, {"/scan?sort_by=confidence", 400}, {"/scan?signal_mode=buy", 400}, {"/scan?timeframe=2h", 400}, {"/scan", 200}} {
+	}{{"/analyze/BTC", 200}, {"/analyze/BTC?timeframe=5m", 400}, {"/scan?min_strength=invalid", 400}, {"/scan?universe_limit=0", 400}, {"/scan?universe_limit=101", 400}, {"/scan?top=41", 400}, {"/scan?sort_by=confidence", 400}, {"/scan?signal_mode=buy", 400}, {"/scan?universe=meme", 400}, {"/scan?timeframe=2h", 400}, {"/scan", 200}, {"/scan?universe=gainer&universe_limit=40&top=10", 200}} {
 		res, err := app.Test(httptest.NewRequest("GET", tt.path, nil))
 		if err != nil {
 			t.Fatal(err)

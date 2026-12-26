@@ -286,9 +286,9 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 		delete(s.cache, key)
 		s.cacheMu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
-	symbols, err := s.market.Universe(ctx, options.UniverseLimit)
+	symbols, err := s.market.Universe(ctx, options.UniverseLimit, options.Universe)
 	if err != nil {
 		return nil, err
 	}

@@ -33,7 +33,7 @@ func (m fakeBitgetAnalysisMarket) Candles(context.Context, string, string, time.
 	return append([]models.KlineData(nil), m.candles...), nil
 }
 
-func (fakeBitgetAnalysisMarket) Universe(context.Context, int) ([]string, error) {
+func (fakeBitgetAnalysisMarket) Universe(context.Context, int, string) ([]string, error) {
 	return nil, nil
 }
 
