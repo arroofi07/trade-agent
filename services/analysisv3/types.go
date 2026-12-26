@@ -10,7 +10,7 @@ import (
 	"api-trade/models"
 )
 
-const StrategyVersion = "futures-v3.2"
+const StrategyVersion = "futures-v3.3"
 const PromptVersion = "validator-v3.1"
 
 var timeframes = []string{"15m", "1h", "4h", "1d"}
@@ -177,15 +177,25 @@ type Skipped struct {
 	Symbol string `json:"symbol"`
 	Reason string `json:"reason"`
 }
+
+type NearMiss struct {
+	Symbol   string   `json:"symbol"`
+	Primary  string   `json:"primary_signal"`
+	Strength int      `json:"signal_strength"`
+	Reasons  []string `json:"reasons"`
+}
+
 type Scan struct {
-	Options       ScanOptions `json:"options"`
-	AsOf          time.Time   `json:"as_of"`
-	CompletedAt   time.Time   `json:"completed_at"`
-	UniverseSize  int         `json:"universe_size"`
-	Scanned       int         `json:"scanned"`
-	TradableCount int         `json:"tradable_count"`
-	Candidates    []*Analysis `json:"candidates"`
-	Skipped       []Skipped   `json:"skipped"`
-	Partial       bool        `json:"partial"`
-	CacheHit      bool        `json:"cache_hit"`
+	Options       ScanOptions    `json:"options"`
+	AsOf          time.Time      `json:"as_of"`
+	CompletedAt   time.Time      `json:"completed_at"`
+	UniverseSize  int            `json:"universe_size"`
+	Scanned       int            `json:"scanned"`
+	TradableCount int            `json:"tradable_count"`
+	Candidates    []*Analysis    `json:"candidates"`
+	Skipped       []Skipped      `json:"skipped"`
+	WaitSummary   map[string]int `json:"wait_summary"`
+	NearMisses    []NearMiss     `json:"near_misses"`
+	Partial       bool           `json:"partial"`
+	CacheHit      bool           `json:"cache_hit"`
 }

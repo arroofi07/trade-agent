@@ -192,8 +192,10 @@ func (s *Service) applyDecision(a *Analysis) {
 			a.Opposing = append(a.Opposing, tf)
 		}
 	}
-	if len(a.Supporting) < 2 {
-		a.wait("insufficient_mtf_support")
+	// Primary already carries the candidate direction. Other intraday WAIT votes
+	// are neutral; only an opposing 15m/1h/4h vote blocks the trade.
+	if len(a.Opposing) > 0 {
+		a.wait("opposing_mtf")
 		return
 	}
 	if daily != "WAIT" && daily != candidate {
@@ -293,7 +295,7 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 		return nil, err
 	}
 	asOf := s.now().UTC()
-	out := &Scan{Options: options, AsOf: asOf, UniverseSize: len(symbols), Candidates: []*Analysis{}, Skipped: []Skipped{}}
+	out := &Scan{Options: options, AsOf: asOf, UniverseSize: len(symbols), Candidates: []*Analysis{}, Skipped: []Skipped{}, WaitSummary: map[string]int{}, NearMisses: []NearMiss{}}
 	type result struct {
 		symbol string
 		a      *Analysis
@@ -334,6 +336,17 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 		}
 		out.Scanned++
 		if r.a.Signal == "WAIT" || r.a.Strength < options.MinStrength {
+			reason := "wait"
+			if r.a.Signal != "WAIT" && r.a.Strength < options.MinStrength {
+				reason = "below_min_strength"
+			} else if len(r.a.Reasons) > 0 {
+				reason = r.a.Reasons[len(r.a.Reasons)-1]
+			}
+			out.WaitSummary[reason]++
+			primary := r.a.Frames[options.Timeframe].Signal
+			if (primary == "LONG" || primary == "SHORT") && len(out.NearMisses) < 10 {
+				out.NearMisses = append(out.NearMisses, NearMiss{Symbol: r.a.Instrument.Symbol, Primary: primary, Strength: r.a.Strength, Reasons: append([]string{}, r.a.Reasons...)})
+			}
 			continue
 		}
 		if options.SignalMode != "all" && strings.ToUpper(options.SignalMode) != r.a.Signal {
@@ -355,6 +368,7 @@ func (s *Service) Scan(ctx context.Context, options ScanOptions) (*Scan, error) 
 		return a.Instrument.Symbol < b.Instrument.Symbol
 	})
 	sort.Slice(out.Skipped, func(i, j int) bool { return out.Skipped[i].Symbol < out.Skipped[j].Symbol })
+	sort.Slice(out.NearMisses, func(i, j int) bool { return out.NearMisses[i].Symbol < out.NearMisses[j].Symbol })
 	out.TradableCount = len(out.Candidates)
 	if len(out.Candidates) > options.Top {
 		out.Candidates = out.Candidates[:options.Top]

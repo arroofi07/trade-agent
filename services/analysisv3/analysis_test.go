@@ -220,6 +220,19 @@ func TestMTFOppositeVotesAndDailyConflict(t *testing.T) {
 	if a.Signal != "WAIT" || len(a.Supporting) != 1 || len(a.Opposing) != 2 {
 		t.Fatalf("counted votes in wrong direction: %+v", a)
 	}
+	a, _ = s.Analyze(context.Background(), "BTC", "1h")
+	for _, tf := range []string{"15m", "4h"} {
+		f := a.Frames[tf]
+		f.Signal = "WAIT"
+		a.Frames[tf] = f
+	}
+	daily := a.Frames["1d"]
+	daily.Signal = "WAIT"
+	a.Frames["1d"] = daily
+	s.applyDecision(a)
+	if a.Signal != "LONG" || a.Plan == nil || len(a.Opposing) != 0 {
+		t.Fatalf("neutral higher/lower frames blocked primary long: %+v", a)
+	}
 }
 
 func TestScanParityCacheAndPartial(t *testing.T) {
@@ -238,6 +251,9 @@ func TestScanParityCacheAndPartial(t *testing.T) {
 	}
 	if len(scan.Candidates) != 1 {
 		t.Fatalf("scan %+v", scan)
+	}
+	if scan.WaitSummary == nil || scan.NearMisses == nil {
+		t.Fatal("scan omitted wait diagnostics")
 	}
 	a := scan.Candidates[0]
 	if a.Signal != individual.Signal || a.Strength != individual.Strength || !reflect.DeepEqual(a.Plan, individual.Plan) || !reflect.DeepEqual(a.Frames, individual.Frames) {

@@ -88,8 +88,10 @@ synchronized.
 3. Keep the existing direction thresholds and component weights as a baseline:
    LONG requires total >65 and trend >=15; SHORT requires total <35 and trend <=8.
    These are heuristic rules, not fitted performance claims.
-4. Require at least two agreeing votes among 15m/1h/4h. Reject an opposing daily
-   direction. Any missing or invalid required timeframe produces WAIT.
+4. Keep the primary-timeframe direction when no other 15m/1h/4h vote opposes it.
+   Neutral WAIT votes on the other intraday frames do not block the trade.
+   Reject an opposing daily direction. Any missing or invalid required timeframe
+   produces WAIT.
 5. Require 24h turnover >=250,000 USDT and primary ATR/last price in 0.1%–4.5%.
    Entry reference is ask for LONG and bid for SHORT. SL distance is 2 ATR. Round
    to instrument tick size, recompute risk, then construct 1.5R/2.5R/4R targets.
@@ -134,10 +136,14 @@ including completed WAIT outcomes. Up to four analyses run simultaneously across
 all v3 requests. Upstream calls share a 100 ms pacing limiter.
 
 The response has `options`, `as_of`, `completed_at`, `universe_size`, `scanned`,
-`tradable_count`, `candidates`, `skipped`, `partial`, and `cache_hit`.
+`tradable_count`, `candidates`, `skipped`, `wait_summary`, `near_misses`,
+`partial`, and `cache_hit`.
 `tradable_count` counts all candidates passing requested filters before `top` is
 applied. `skipped` contains symbol/reason for failures or unfinished work;
-completed WAIT results are not trade candidates. A scan with incomplete work
+completed WAIT results are not trade candidates. `wait_summary` counts the last
+WAIT reason for scanned symbols that did not become candidates. `near_misses`
+lists up to 10 symbols whose primary timeframe was LONG or SHORT but the final
+signal was WAIT. A scan with incomplete work
 returns HTTP 200 with `partial=true` and is not cached.
 
 Results are cached for at most 20 seconds and never beyond the next 15-minute
